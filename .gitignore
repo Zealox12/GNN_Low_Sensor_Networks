@@ -1,0 +1,7 @@
+# Ignore all files inside the data subdirectories
+data/raw/*
+data/processed/*
+data/spatial/*
+
+# Except for the .gitkeep files to preserve the folder structure
+!data/*/.gitkeep
