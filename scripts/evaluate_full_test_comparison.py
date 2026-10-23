@@ -139,11 +139,10 @@ def main() -> None:
             "weather_mode": weather_modes[display_name],
         }
 
-    station_rows = list(
-        csv.DictReader(
-            (args.data_dir / "meta" / "stations_selected.csv").open(encoding="utf-8")
-        )
-    )
+    stations_path = args.data_dir / "stations_selected.csv"
+    if not stations_path.is_file():
+        stations_path = args.data_dir / "meta" / "stations_selected.csv"
+    station_rows = list(csv.DictReader(stations_path.open(encoding="utf-8")))
     station_metrics: list[dict[str, object]] = []
     horizon_metrics: list[dict[str, object]] = []
     high_metrics: list[dict[str, object]] = []
