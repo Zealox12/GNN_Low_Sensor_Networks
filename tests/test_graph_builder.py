@@ -1,7 +1,9 @@
 import unittest
 
+import numpy as np
 import torch
 
+from scripts.build_variants import reconstruct_wind_graphs
 from src.engine.graph_builder import (
     adjacency_to_edge_index,
     batched_adjacency_to_edge_index,
@@ -9,6 +11,22 @@ from src.engine.graph_builder import (
 
 
 class GraphBuilderTests(unittest.TestCase):
+    def test_wind_graph_is_directed_and_recomputed_each_timestep(self) -> None:
+        # The northern station is upwind for a northerly wind (0 degrees from).
+        stations = np.array([[24.9, 67.0], [24.8, 67.0]], dtype=np.float64)
+        wind_from = np.array([[0.0, 0.0], [180.0, 180.0]], dtype=np.float64)
+
+        graphs = reconstruct_wind_graphs(stations, wind_from)
+
+        self.assertEqual(graphs.shape, (2, 2, 2))
+        self.assertEqual(graphs[0, 0, 1], 1)
+        self.assertEqual(graphs[0, 1, 0], 0)
+        self.assertEqual(graphs[1, 1, 0], 1)
+        self.assertEqual(graphs[1, 0, 1], 0)
+        self.assertFalse(np.array_equal(graphs[0], graphs[0].T))
+        self.assertFalse(np.array_equal(graphs[1], graphs[1].T))
+        self.assertFalse(np.array_equal(graphs[0], graphs[1]))
+
     def test_three_station_directed_toy(self) -> None:
         # A is north of B; only A -> B is active, while C -> B is inactive.
         adjacency = torch.zeros((3, 3), dtype=torch.int8)
