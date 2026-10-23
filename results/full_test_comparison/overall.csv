@@ -1,0 +1,8 @@
+model,mae,rmse,best_epoch,val_loss,run,seed
+1 last-value baseline,5.706164332626016,8.452524901917934,N/A,N/A,deterministic baseline,N/A
+2 same-hour-yesterday baseline,4.203150212219355,6.263392751452168,N/A,N/A,deterministic baseline,N/A
+3 full ST-GNN,6.651517337102224,8.607920831568672,7,0.022216125844706922,wind_gated_stgnn.pt,42
+4 no-graph,5.043171619760492,6.991816354751787,21,0.022594682199900754,no_graph.pt,42
+5 no temporal attention,7.748752904156009,9.413380959798191,10,0.024326569912137122,ablation_no_attention.pt,42
+6 no future weather,7.294600116180637,8.845621162564122,20,0.0224984646114986,ablation_no_future_meteo.pt,42
+7 MSE instead of Huber,7.343642269380519,9.16399158179706,12,0.06024575667540205,ablation_full_mse.pt,42

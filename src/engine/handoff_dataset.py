@@ -1,0 +1,80 @@
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, Dataset
+
+
+DEFAULT_DATA_DIR = Path("data/processed/handoff_t0")
+
+
+class HandoffDataset(Dataset):
+    """Load one prepared handoff split as (X, A, Fmeteo, Y, M)."""
+
+    def __init__(self, data_dir: str | Path = DEFAULT_DATA_DIR, split: str = "train") -> None:
+        if split not in {"train", "val", "test"}:
+            raise ValueError(f"split must be train, val, or test; got {split!r}")
+
+        split_dir = Path(data_dir) / split
+        self.x = np.load(split_dir / "X_history.npy", mmap_mode="r")
+        self.adjacency = np.load(split_dir / "Wind_Graphs.npy", mmap_mode="r")
+        self.future_meteo = np.load(split_dir / "Future_Meteo.npy", mmap_mode="r")
+        self.y = np.load(split_dir / "Y_target.npy", mmap_mode="r")
+        self.mask = np.load(split_dir / "Y_mask.npy", mmap_mode="r")
+
+        sample_count = self.x.shape[0]
+        assert self.x.ndim == 4 and self.x.shape[1:] == (24, 5, 7), self.x.shape
+        assert self.adjacency.shape == (sample_count, 24, 5, 5), self.adjacency.shape
+        assert self.future_meteo.shape == (sample_count, 24, 5, 2), self.future_meteo.shape
+        assert self.y.shape == (sample_count, 24, 5), self.y.shape
+        assert self.mask.shape == self.y.shape, self.mask.shape
+        assert self.x.dtype == np.float32 and self.adjacency.dtype == np.int8
+        assert self.future_meteo.dtype == np.float32
+        assert self.y.dtype == np.float32 and self.mask.dtype == np.float32
+
+    def __len__(self) -> int:
+        return self.x.shape[0]
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, ...]:
+        # Copy mmap slices so tensors own writable memory and work cleanly with PyTorch.
+        x = torch.from_numpy(np.array(self.x[index], copy=True))  # (24, 5, 7)
+        adjacency = torch.from_numpy(np.array(self.adjacency[index], copy=True))  # (24, 5, 5)
+        future_meteo = torch.from_numpy(np.array(self.future_meteo[index], copy=True))  # (24, 5, 2)
+        y = torch.from_numpy(np.array(self.y[index], copy=True))  # (24, 5), may contain NaN
+        mask = torch.from_numpy(np.array(self.mask[index], copy=True))  # (24, 5)
+
+        assert x.shape == (24, 5, 7) and x.dtype == torch.float32
+        assert adjacency.shape == (24, 5, 5) and adjacency.dtype == torch.int8
+        assert future_meteo.shape == (24, 5, 2) and future_meteo.dtype == torch.float32
+        assert y.shape == (24, 5) and mask.shape == (24, 5)
+        assert y.dtype == torch.float32 and mask.dtype == torch.float32
+        return x, adjacency, future_meteo, y, mask
+
+
+def make_handoff_dataloader(
+    split: str,
+    batch_size: int = 32,
+    data_dir: str | Path = DEFAULT_DATA_DIR,
+    num_workers: int = 0,
+) -> DataLoader:
+    """Create a chronological, non-shuffling DataLoader for one split."""
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1")
+    dataset = HandoffDataset(data_dir=data_dir, split=split)
+    loader = DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=torch.cuda.is_available(),
+    )
+    batch = next(iter(loader))
+    x, adjacency, future_meteo, y, mask = batch
+    assert x.shape[1:] == (24, 5, 7), x.shape
+    assert adjacency.shape[1:] == (24, 5, 5), adjacency.shape
+    assert future_meteo.shape[1:] == (24, 5, 2), future_meteo.shape
+    assert y.shape[1:] == (24, 5) and mask.shape == y.shape
+    assert x.dtype == torch.float32 and adjacency.dtype == torch.int8
+    assert future_meteo.dtype == torch.float32
+    assert y.dtype == torch.float32 and mask.dtype == torch.float32
+    return loader

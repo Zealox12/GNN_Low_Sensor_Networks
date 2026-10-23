@@ -1,0 +1,121 @@
+split,sample_index,forecast_hour,timestamp_utc,station_id,station_name,pm25_predicted_ug_m3
+test,0,1,2026-06-13T19:00:00Z,4791924,Urban Resource Center,36.066978
+test,0,1,2026-06-13T19:00:00Z,4814327,Zafar Memon DHA,16.095627
+test,0,1,2026-06-13T19:00:00Z,4837113,Aga khan University Main Campus,23.948444
+test,0,1,2026-06-13T19:00:00Z,4932783,Climate Action Center,32.328964
+test,0,1,2026-06-13T19:00:00Z,4985886,G3 Engineering Consultants karachi,18.730732
+test,0,2,2026-06-13T20:00:00Z,4791924,Urban Resource Center,35.326035
+test,0,2,2026-06-13T20:00:00Z,4814327,Zafar Memon DHA,17.670773
+test,0,2,2026-06-13T20:00:00Z,4837113,Aga khan University Main Campus,25.159237
+test,0,2,2026-06-13T20:00:00Z,4932783,Climate Action Center,31.954372
+test,0,2,2026-06-13T20:00:00Z,4985886,G3 Engineering Consultants karachi,20.728003
+test,0,3,2026-06-13T21:00:00Z,4791924,Urban Resource Center,34.266014
+test,0,3,2026-06-13T21:00:00Z,4814327,Zafar Memon DHA,19.030811
+test,0,3,2026-06-13T21:00:00Z,4837113,Aga khan University Main Campus,25.161135
+test,0,3,2026-06-13T21:00:00Z,4932783,Climate Action Center,31.334051
+test,0,3,2026-06-13T21:00:00Z,4985886,G3 Engineering Consultants karachi,21.041985
+test,0,4,2026-06-13T22:00:00Z,4791924,Urban Resource Center,34.274017
+test,0,4,2026-06-13T22:00:00Z,4814327,Zafar Memon DHA,19.776062
+test,0,4,2026-06-13T22:00:00Z,4837113,Aga khan University Main Campus,26.247648
+test,0,4,2026-06-13T22:00:00Z,4932783,Climate Action Center,31.682623
+test,0,4,2026-06-13T22:00:00Z,4985886,G3 Engineering Consultants karachi,22.246052
+test,0,5,2026-06-13T23:00:00Z,4791924,Urban Resource Center,33.828503
+test,0,5,2026-06-13T23:00:00Z,4814327,Zafar Memon DHA,20.126493
+test,0,5,2026-06-13T23:00:00Z,4837113,Aga khan University Main Campus,26.529482
+test,0,5,2026-06-13T23:00:00Z,4932783,Climate Action Center,31.573734
+test,0,5,2026-06-13T23:00:00Z,4985886,G3 Engineering Consultants karachi,22.585775
+test,0,6,2026-06-14T00:00:00Z,4791924,Urban Resource Center,33.322205
+test,0,6,2026-06-14T00:00:00Z,4814327,Zafar Memon DHA,20.423201
+test,0,6,2026-06-14T00:00:00Z,4837113,Aga khan University Main Campus,26.074652
+test,0,6,2026-06-14T00:00:00Z,4932783,Climate Action Center,31.242914
+test,0,6,2026-06-14T00:00:00Z,4985886,G3 Engineering Consultants karachi,22.050156
+test,0,7,2026-06-14T01:00:00Z,4791924,Urban Resource Center,33.198448
+test,0,7,2026-06-14T01:00:00Z,4814327,Zafar Memon DHA,20.334564
+test,0,7,2026-06-14T01:00:00Z,4837113,Aga khan University Main Campus,26.495279
+test,0,7,2026-06-14T01:00:00Z,4932783,Climate Action Center,31.288849
+test,0,7,2026-06-14T01:00:00Z,4985886,G3 Engineering Consultants karachi,22.443687
+test,0,8,2026-06-14T02:00:00Z,4791924,Urban Resource Center,32.091568
+test,0,8,2026-06-14T02:00:00Z,4814327,Zafar Memon DHA,19.748865
+test,0,8,2026-06-14T02:00:00Z,4837113,Aga khan University Main Campus,25.482307
+test,0,8,2026-06-14T02:00:00Z,4932783,Climate Action Center,30.362919
+test,0,8,2026-06-14T02:00:00Z,4985886,G3 Engineering Consultants karachi,21.387005
+test,0,9,2026-06-14T03:00:00Z,4791924,Urban Resource Center,32.945469
+test,0,9,2026-06-14T03:00:00Z,4814327,Zafar Memon DHA,20.092220
+test,0,9,2026-06-14T03:00:00Z,4837113,Aga khan University Main Campus,26.759727
+test,0,9,2026-06-14T03:00:00Z,4932783,Climate Action Center,31.323427
+test,0,9,2026-06-14T03:00:00Z,4985886,G3 Engineering Consultants karachi,22.664368
+test,0,10,2026-06-14T04:00:00Z,4791924,Urban Resource Center,33.841537
+test,0,10,2026-06-14T04:00:00Z,4814327,Zafar Memon DHA,20.976780
+test,0,10,2026-06-14T04:00:00Z,4837113,Aga khan University Main Campus,27.540823
+test,0,10,2026-06-14T04:00:00Z,4932783,Climate Action Center,32.276802
+test,0,10,2026-06-14T04:00:00Z,4985886,G3 Engineering Consultants karachi,23.389406
+test,0,11,2026-06-14T05:00:00Z,4791924,Urban Resource Center,32.701012
+test,0,11,2026-06-14T05:00:00Z,4814327,Zafar Memon DHA,20.333105
+test,0,11,2026-06-14T05:00:00Z,4837113,Aga khan University Main Campus,26.568851
+test,0,11,2026-06-14T05:00:00Z,4932783,Climate Action Center,31.246262
+test,0,11,2026-06-14T05:00:00Z,4985886,G3 Engineering Consultants karachi,22.345156
+test,0,12,2026-06-14T06:00:00Z,4791924,Urban Resource Center,33.865509
+test,0,12,2026-06-14T06:00:00Z,4814327,Zafar Memon DHA,21.049873
+test,0,12,2026-06-14T06:00:00Z,4837113,Aga khan University Main Campus,27.739307
+test,0,12,2026-06-14T06:00:00Z,4932783,Climate Action Center,32.424519
+test,0,12,2026-06-14T06:00:00Z,4985886,G3 Engineering Consultants karachi,23.458721
+test,0,13,2026-06-14T07:00:00Z,4791924,Urban Resource Center,33.790863
+test,0,13,2026-06-14T07:00:00Z,4814327,Zafar Memon DHA,20.688658
+test,0,13,2026-06-14T07:00:00Z,4837113,Aga khan University Main Campus,27.649487
+test,0,13,2026-06-14T07:00:00Z,4932783,Climate Action Center,32.315651
+test,0,13,2026-06-14T07:00:00Z,4985886,G3 Engineering Consultants karachi,23.198158
+test,0,14,2026-06-14T08:00:00Z,4791924,Urban Resource Center,33.095325
+test,0,14,2026-06-14T08:00:00Z,4814327,Zafar Memon DHA,19.334183
+test,0,14,2026-06-14T08:00:00Z,4837113,Aga khan University Main Campus,26.551464
+test,0,14,2026-06-14T08:00:00Z,4932783,Climate Action Center,31.579786
+test,0,14,2026-06-14T08:00:00Z,4985886,G3 Engineering Consultants karachi,21.855021
+test,0,15,2026-06-14T09:00:00Z,4791924,Urban Resource Center,33.284752
+test,0,15,2026-06-14T09:00:00Z,4814327,Zafar Memon DHA,19.088276
+test,0,15,2026-06-14T09:00:00Z,4837113,Aga khan University Main Campus,26.564146
+test,0,15,2026-06-14T09:00:00Z,4932783,Climate Action Center,31.733967
+test,0,15,2026-06-14T09:00:00Z,4985886,G3 Engineering Consultants karachi,21.682989
+test,0,16,2026-06-14T10:00:00Z,4791924,Urban Resource Center,33.471954
+test,0,16,2026-06-14T10:00:00Z,4814327,Zafar Memon DHA,19.046444
+test,0,16,2026-06-14T10:00:00Z,4837113,Aga khan University Main Campus,26.551701
+test,0,16,2026-06-14T10:00:00Z,4932783,Climate Action Center,31.878843
+test,0,16,2026-06-14T10:00:00Z,4985886,G3 Engineering Consultants karachi,21.467102
+test,0,17,2026-06-14T11:00:00Z,4791924,Urban Resource Center,33.497612
+test,0,17,2026-06-14T11:00:00Z,4814327,Zafar Memon DHA,17.963837
+test,0,17,2026-06-14T11:00:00Z,4837113,Aga khan University Main Campus,26.553604
+test,0,17,2026-06-14T11:00:00Z,4932783,Climate Action Center,31.864622
+test,0,17,2026-06-14T11:00:00Z,4985886,G3 Engineering Consultants karachi,21.271391
+test,0,18,2026-06-14T12:00:00Z,4791924,Urban Resource Center,33.214287
+test,0,18,2026-06-14T12:00:00Z,4814327,Zafar Memon DHA,17.318623
+test,0,18,2026-06-14T12:00:00Z,4837113,Aga khan University Main Campus,26.001057
+test,0,18,2026-06-14T12:00:00Z,4932783,Climate Action Center,31.522993
+test,0,18,2026-06-14T12:00:00Z,4985886,G3 Engineering Consultants karachi,20.449965
+test,0,19,2026-06-14T13:00:00Z,4791924,Urban Resource Center,32.255814
+test,0,19,2026-06-14T13:00:00Z,4814327,Zafar Memon DHA,16.009739
+test,0,19,2026-06-14T13:00:00Z,4837113,Aga khan University Main Campus,24.649347
+test,0,19,2026-06-14T13:00:00Z,4932783,Climate Action Center,30.475298
+test,0,19,2026-06-14T13:00:00Z,4985886,G3 Engineering Consultants karachi,18.735317
+test,0,20,2026-06-14T14:00:00Z,4791924,Urban Resource Center,34.151649
+test,0,20,2026-06-14T14:00:00Z,4814327,Zafar Memon DHA,16.596725
+test,0,20,2026-06-14T14:00:00Z,4837113,Aga khan University Main Campus,26.373472
+test,0,20,2026-06-14T14:00:00Z,4932783,Climate Action Center,32.309219
+test,0,20,2026-06-14T14:00:00Z,4985886,G3 Engineering Consultants karachi,20.299402
+test,0,21,2026-06-14T15:00:00Z,4791924,Urban Resource Center,33.644836
+test,0,21,2026-06-14T15:00:00Z,4814327,Zafar Memon DHA,16.299160
+test,0,21,2026-06-14T15:00:00Z,4837113,Aga khan University Main Campus,25.357910
+test,0,21,2026-06-14T15:00:00Z,4932783,Climate Action Center,31.747559
+test,0,21,2026-06-14T15:00:00Z,4985886,G3 Engineering Consultants karachi,18.979889
+test,0,22,2026-06-14T16:00:00Z,4791924,Urban Resource Center,33.049576
+test,0,22,2026-06-14T16:00:00Z,4814327,Zafar Memon DHA,15.733704
+test,0,22,2026-06-14T16:00:00Z,4837113,Aga khan University Main Campus,24.565350
+test,0,22,2026-06-14T16:00:00Z,4932783,Climate Action Center,31.130657
+test,0,22,2026-06-14T16:00:00Z,4985886,G3 Engineering Consultants karachi,17.959496
+test,0,23,2026-06-14T17:00:00Z,4791924,Urban Resource Center,34.100624
+test,0,23,2026-06-14T17:00:00Z,4814327,Zafar Memon DHA,16.461967
+test,0,23,2026-06-14T17:00:00Z,4837113,Aga khan University Main Campus,26.035009
+test,0,23,2026-06-14T17:00:00Z,4932783,Climate Action Center,32.147087
+test,0,23,2026-06-14T17:00:00Z,4985886,G3 Engineering Consultants karachi,18.958172
+test,0,24,2026-06-14T18:00:00Z,4791924,Urban Resource Center,33.950138
+test,0,24,2026-06-14T18:00:00Z,4814327,Zafar Memon DHA,16.485481
+test,0,24,2026-06-14T18:00:00Z,4837113,Aga khan University Main Campus,25.117826
+test,0,24,2026-06-14T18:00:00Z,4932783,Climate Action Center,31.976217
+test,0,24,2026-06-14T18:00:00Z,4985886,G3 Engineering Consultants karachi,18.222210

@@ -1,0 +1,142 @@
+import random
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+from src.engine.losses import MaskedHuberLoss, MaskedMSELoss
+from src.models.wind_gated_stgnn import WindGatedSTGNN
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+
+
+def run_epoch(
+    model: WindGatedSTGNN,
+    dataloader: DataLoader,
+    device: torch.device,
+    criterion: MaskedHuberLoss,
+    optimizer: torch.optim.Optimizer | None = None,
+    grad_clip: float = 1.0,
+) -> dict[str, float]:
+    is_training = optimizer is not None
+    model.train(is_training)
+    loss_sum = 0.0
+    valid_count = 0
+
+    for x, adjacency, future_meteo, target, mask in dataloader:
+        x = x.to(device, non_blocking=True)
+        adjacency = adjacency.to(device, non_blocking=True)
+        future_meteo = future_meteo.to(device, non_blocking=True)
+        target = target.to(device, non_blocking=True)
+        mask = mask.to(device, non_blocking=True)
+        valid = int(mask.sum().item())
+
+        if is_training:
+            optimizer.zero_grad(set_to_none=True)
+        with torch.set_grad_enabled(is_training):
+            prediction = model(x, adjacency, future_meteo)
+            loss = criterion(prediction, target, mask)
+            if is_training:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                optimizer.step()
+
+        loss_sum += float(loss.detach()) * valid
+        valid_count += valid
+
+    return {"loss": loss_sum / max(valid_count, 1), "observed_targets": float(valid_count)}
+
+
+def fit(
+    model: WindGatedSTGNN,
+    train_loader: DataLoader,
+    val_loader: DataLoader,
+    device: torch.device,
+    epochs: int,
+    patience: int,
+    learning_rate: float,
+    checkpoint_path: Path,
+    seed: int,
+    loss_name: str = "huber",
+) -> list[dict[str, Any]]:
+    seed_everything(seed)
+    if loss_name == "huber":
+        criterion = MaskedHuberLoss(delta=1.0)
+    elif loss_name == "mse":
+        criterion = MaskedMSELoss()
+    else:
+        raise ValueError(f"unsupported loss: {loss_name}")
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="min", factor=0.5, patience=max(1, patience // 3)
+    )
+    model.to(device)
+    best_loss = float("inf")
+    best_state: dict[str, torch.Tensor] | None = None
+    stale_epochs = 0
+    history: list[dict[str, Any]] = []
+    checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+
+    for epoch in range(1, epochs + 1):
+        train_metrics = run_epoch(model, train_loader, device, criterion, optimizer)
+        val_metrics = run_epoch(model, val_loader, device, criterion)
+        scheduler.step(val_metrics["loss"])
+        row = {
+            "epoch": epoch,
+            "train_loss": train_metrics["loss"],
+            "val_loss": val_metrics["loss"],
+            "learning_rate": optimizer.param_groups[0]["lr"],
+        }
+        history.append(row)
+        print(
+            f"epoch={epoch:03d} train_{loss_name}={row['train_loss']:.6f} "
+            f"val_{loss_name}={row['val_loss']:.6f} lr={row['learning_rate']:.2e}"
+        )
+
+        if val_metrics["loss"] < best_loss:
+            best_loss = val_metrics["loss"]
+            best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
+            stale_epochs = 0
+            torch.save(
+                {
+                    "model_state_dict": best_state,
+                    "epoch": epoch,
+                    "val_loss": best_loss,
+                    "loss_name": loss_name,
+                    "seed": seed,
+                    "model_config": {
+                        "in_features": 7,
+                        "gat_hidden": 16,
+                        "gat_out": 16,
+                        "gat_heads": 2,
+                        "lstm_hidden": 32,
+                        "gru_hidden": 64,
+                        "meteo_dim": 2,
+                        "prediction_horizon": 24,
+                        "dropout": 0.1,
+                        "use_graph": model.use_graph,
+                        "use_attention": model.temporal.use_attention,
+                        "use_future_meteo": model.fusion.use_future_meteo,
+                    },
+                },
+                checkpoint_path,
+            )
+        else:
+            stale_epochs += 1
+            if stale_epochs >= patience:
+                print(f"early_stop epoch={epoch} best_val_huber={best_loss:.6f}")
+                break
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
+    return history

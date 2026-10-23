@@ -1,0 +1,29 @@
+model,horizon,mae
+1 last-value baseline,1,2.7024419172873846
+1 last-value baseline,6,6.188882078965172
+1 last-value baseline,12,6.151300820057427
+1 last-value baseline,24,4.202960039917209
+2 same-hour-yesterday baseline,1,4.195860498178335
+2 same-hour-yesterday baseline,6,4.2042608978913645
+2 same-hour-yesterday baseline,12,4.206146024104293
+2 same-hour-yesterday baseline,24,4.202960039917209
+3 full ST-GNN,1,4.681174831529158
+3 full ST-GNN,6,7.347992735626074
+3 full ST-GNN,12,6.828124537645108
+3 full ST-GNN,24,6.060799174345048
+4 no-graph,1,4.121497650417731
+4 no-graph,6,4.9184625773797315
+4 no-graph,12,5.210964672437459
+4 no-graph,24,5.348029499450312
+5 no temporal attention,1,6.026108235275189
+5 no temporal attention,6,7.970768011624279
+5 no temporal attention,12,7.983563734906575
+5 no temporal attention,24,7.296079970446959
+6 no future weather,1,5.389471797535194
+6 no future weather,6,7.5790670733377725
+6 no future weather,12,7.8760456812577555
+6 no future weather,24,6.375521216578079
+7 MSE instead of Huber,1,6.722806004044923
+7 MSE instead of Huber,6,7.976558195770595
+7 MSE instead of Huber,12,7.285149331130158
+7 MSE instead of Huber,24,6.459144028002445

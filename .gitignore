@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Raw API responses and generated datasets
+data/raw/
+data/processed/
+data/spatial/*.csv
+data/spatial/*.json
+
+# Local secrets and generated outputs
+.env
+predictions.png
+docs/*.docx
+*.pt
+*.pth

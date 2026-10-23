@@ -1,0 +1,32 @@
+
+# IMPORTANT: Install PyTorch and PyTorch Geometric (PyG) with matching wheels.
+# Windows + NVIDIA GPU, using this project's torch 2.0.1 / PyG 2.3.0 stack:
+#
+# python -m pip install torch==2.0.1+cu118 torchvision==0.15.2+cu118 torchaudio==2.0.2+cu118 --index-url https://download.pytorch.org/whl/cu118
+# python -m pip install --no-deps torch-scatter==2.1.2+pt20cu118 torch-sparse==0.6.18+pt20cu118 torch-cluster==1.6.3+pt20cu118 torch-spline-conv==1.2.2+pt20cu118 -f https://data.pyg.org/whl/torch-2.0.1+cu118.html
+# python -m pip install torch-geometric==2.3.0
+#
+# For CPU-only machines, replace `cu118`/`pt20cu118` with the `cpu`/`pt20cpu`
+# wheel variants from the matching PyTorch and PyG indexes.
+
+# CUDA 11.8 wheel indexes for PyTorch 2.0.1 and matching PyG extensions.
+--extra-index-url https://download.pytorch.org/whl/cu118
+--find-links https://data.pyg.org/whl/torch-2.0.1+cu118.html
+
+# Pinned Python package dependencies
+torch==2.0.1+cu118
+torchvision==0.15.2+cu118
+torchaudio==2.0.2+cu118
+torch-geometric==2.3.0
+torch-scatter==2.1.2+pt20cu118
+torch-sparse==0.6.18+pt20cu118
+torch-cluster==1.6.3+pt20cu118
+torch-spline-conv==1.2.2+pt20cu118
+
+pandas==2.2.2
+numpy==1.26.0
+scikit-learn==1.3.2
+matplotlib==3.8.1
+tqdm==4.66.1
+python-docx==0.8.11
+

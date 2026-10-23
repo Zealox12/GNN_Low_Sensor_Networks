@@ -1,0 +1,33 @@
+{
+  "fit_split": "train",
+  "target_units": "ug/m3",
+  "pm25": {
+    "mean": 51.26737043272393,
+    "std": 49.74836805882773
+  },
+  "temperature_2m": {
+    "mean": 26.155804287781137,
+    "std": 5.350609363908259
+  },
+  "relative_humidity_2m": {
+    "mean": 65.11619097724582,
+    "std": 20.889109767160683
+  },
+  "wind_speed": {
+    "mean": 4.374207023543337,
+    "std": 1.9887506414965648
+  },
+  "input_feature_order": [
+    "pm25_z",
+    "temperature_z",
+    "humidity_z",
+    "wind_speed_z",
+    "wind_direction_sin",
+    "wind_direction_cos",
+    "imputed_flag"
+  ],
+  "future_feature_order": [
+    "temperature_z",
+    "humidity_z"
+  ]
+}
