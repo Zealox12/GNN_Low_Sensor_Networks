@@ -24,6 +24,8 @@ from config import (
     RESULTS_DIR,
     SEED,
     T_OUT,
+    USE_WEATHER_LSTM,
+    WEATHER_LOSS_WEIGHT,
 )
 from src.engine.handoff_dataset import HandoffDataset
 from src.engine.training import fit, run_epoch, seed_everything
@@ -43,6 +45,13 @@ def main() -> None:
     parser.add_argument("--checkpoint", default="wind_gated_stgnn.pt")
     parser.add_argument("--variant", choices=tuple(VARIANT_DATA_DIRS), default="A")
     parser.add_argument("--data-dir", type=Path)
+    parser.add_argument(
+        "--use-weather-lstm",
+        action="store_true",
+        default=USE_WEATHER_LSTM,
+        help="predict future weather from historical weather instead of using ERA5 actuals",
+    )
+    parser.add_argument("--weather-loss-weight", type=float, default=WEATHER_LOSS_WEIGHT)
     parser.add_argument("--checkpoint-dir", type=Path, default=CHECKPOINT_DIR)
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     args = parser.parse_args()
@@ -80,7 +89,10 @@ def main() -> None:
         prediction_horizon=T_OUT,
         dropout=0.0 if overfit else DROPOUT,
         use_graph=not args.no_graph,
+        use_weather_lstm=args.use_weather_lstm,
+        weather_loss_weight=args.weather_loss_weight,
     )
+    model.weather_loss_weight = args.weather_loss_weight
     checkpoint_path = args.checkpoint_dir / ("overfit_64.pt" if overfit else args.checkpoint)
     history = fit(
         model,
@@ -92,6 +104,7 @@ def main() -> None:
         learning_rate=args.learning_rate,
         checkpoint_path=checkpoint_path,
         seed=args.seed,
+        weather_loss_weight=args.weather_loss_weight,
     )
 
     args.results_dir.mkdir(parents=True, exist_ok=True)
@@ -103,6 +116,15 @@ def main() -> None:
     best_row = min(history, key=lambda row: row["val_loss"])
     print(f"device={device} parameters={count_parameters(model)}")
     print(f"use_graph={model.use_graph}")
+    print(f"use_weather_lstm={model.use_weather_lstm}")
+    print(
+        "weather_mode="
+        + (
+            "predicted future weather (weather LSTM)"
+            if model.use_weather_lstm
+            else "oracle future weather (ERA5 actuals)"
+        )
+    )
     print(f"best_epoch={best_row['epoch']} best_huber={best_row['val_loss']:.6f}")
     print(f"checkpoint={checkpoint_path}")
     print(f"history={history_path}")

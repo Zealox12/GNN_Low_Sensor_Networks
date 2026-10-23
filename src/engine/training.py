@@ -1,9 +1,11 @@
 import random
+import math
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from src.engine.losses import MaskedHuberLoss, MaskedMSELoss
@@ -30,8 +32,10 @@ def run_epoch(
 ) -> dict[str, float]:
     is_training = optimizer is not None
     model.train(is_training)
-    loss_sum = 0.0
+    forecast_loss_sum = 0.0
+    weather_loss_sum = 0.0
     valid_count = 0
+    weather_value_count = 0
 
     for x, adjacency, future_meteo, target, mask in dataloader:
         x = x.to(device, non_blocking=True)
@@ -44,17 +48,38 @@ def run_epoch(
         if is_training:
             optimizer.zero_grad(set_to_none=True)
         with torch.set_grad_enabled(is_training):
-            prediction = model(x, adjacency, future_meteo)
-            loss = criterion(prediction, target, mask)
+            if model.use_weather_lstm:
+                prediction, predicted_weather = model(
+                    x, adjacency, None, return_weather_prediction=True
+                )
+                forecast_loss = criterion(prediction, target, mask)
+                weather_loss = F.mse_loss(predicted_weather, future_meteo)
+                loss = forecast_loss + model.weather_loss_weight * weather_loss
+            else:
+                prediction = model(x, adjacency, future_meteo)
+                forecast_loss = criterion(prediction, target, mask)
+                weather_loss = forecast_loss.new_zeros(())
+                loss = forecast_loss
             if is_training:
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
                 optimizer.step()
 
-        loss_sum += float(loss.detach()) * valid
+        forecast_loss_sum += float(forecast_loss.detach()) * valid
+        if model.use_weather_lstm:
+            weather_count = future_meteo.numel()
+            weather_loss_sum += float(weather_loss.detach()) * weather_count
+            weather_value_count += weather_count
         valid_count += valid
 
-    return {"loss": loss_sum / max(valid_count, 1), "observed_targets": float(valid_count)}
+    forecast_loss_value = forecast_loss_sum / max(valid_count, 1)
+    weather_loss_value = weather_loss_sum / max(weather_value_count, 1)
+    return {
+        "loss": forecast_loss_value + model.weather_loss_weight * weather_loss_value,
+        "forecast_loss": forecast_loss_value,
+        "weather_loss": weather_loss_value,
+        "observed_targets": float(valid_count),
+    }
 
 
 def fit(
@@ -68,8 +93,11 @@ def fit(
     checkpoint_path: Path,
     seed: int,
     loss_name: str = "huber",
+    weather_loss_weight: float = 1.0,
 ) -> list[dict[str, Any]]:
     seed_everything(seed)
+    if not math.isfinite(weather_loss_weight) or weather_loss_weight < 0:
+        raise ValueError("weather_loss_weight must be finite and non-negative")
     if loss_name == "huber":
         criterion = MaskedHuberLoss(delta=1.0)
     elif loss_name == "mse":
@@ -81,6 +109,7 @@ def fit(
         optimizer, mode="min", factor=0.5, patience=max(1, patience // 3)
     )
     model.to(device)
+    model.weather_loss_weight = weather_loss_weight
     best_loss = float("inf")
     best_state: dict[str, torch.Tensor] | None = None
     stale_epochs = 0
@@ -96,6 +125,15 @@ def fit(
             "train_loss": train_metrics["loss"],
             "val_loss": val_metrics["loss"],
             "learning_rate": optimizer.param_groups[0]["lr"],
+            "train_forecast_loss": train_metrics["forecast_loss"],
+            "val_forecast_loss": val_metrics["forecast_loss"],
+            "train_weather_loss": train_metrics["weather_loss"],
+            "val_weather_loss": val_metrics["weather_loss"],
+            "weather_mode": (
+                "predicted future weather (weather LSTM)"
+                if model.use_weather_lstm
+                else "oracle future weather (ERA5 actuals)"
+            ),
         }
         history.append(row)
         print(
@@ -114,6 +152,9 @@ def fit(
                     "val_loss": best_loss,
                     "loss_name": loss_name,
                     "seed": seed,
+                    "use_weather_lstm": model.use_weather_lstm,
+                    "weather_loss_weight": weather_loss_weight,
+                    "weather_mode": row["weather_mode"],
                     "model_config": {
                         "in_features": 7,
                         "gat_hidden": 16,
@@ -127,6 +168,8 @@ def fit(
                         "use_graph": model.use_graph,
                         "use_attention": model.temporal.use_attention,
                         "use_future_meteo": model.fusion.use_future_meteo,
+                        "use_weather_lstm": model.use_weather_lstm,
+                        "weather_loss_weight": weather_loss_weight,
                     },
                 },
                 checkpoint_path,

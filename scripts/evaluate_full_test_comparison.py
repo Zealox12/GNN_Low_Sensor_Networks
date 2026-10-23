@@ -85,6 +85,9 @@ def main() -> None:
         "1 last-value baseline": baseline_predictions["last_value"],
         "2 same-hour-yesterday baseline": baseline_predictions["same_hour_yesterday"],
     }
+    weather_modes = {
+        name: "baseline (weather unused)" for name in predictions
+    }
     provenance: dict[str, dict[str, object]] = {}
     test_dataset = HandoffDataset(args.data_dir, "test")
     if len(test_dataset) != target.shape[0]:
@@ -110,8 +113,9 @@ def main() -> None:
         batch_predictions: list[np.ndarray] = []
         with torch.no_grad():
             for features, adjacency, future_meteo, _, _ in loader:
+                model_meteo = None if model.use_weather_lstm else future_meteo.to(device)
                 output = model(
-                    features.to(device), adjacency.to(device), future_meteo.to(device)
+                    features.to(device), adjacency.to(device), model_meteo
                 )
                 batch_predictions.append(output.cpu().numpy())
         prediction = inverse_transform(
@@ -120,12 +124,19 @@ def main() -> None:
         if prediction.shape != target.shape or not np.isfinite(prediction).all():
             raise ValueError(f"Invalid prediction output from {checkpoint_path.name}")
         predictions[display_name] = prediction
+        weather_modes[display_name] = checkpoint.get(
+            "weather_mode",
+            "predicted future weather (weather LSTM)"
+            if checkpoint["model_config"].get("use_weather_lstm", False)
+            else "oracle future weather (ERA5 actuals)",
+        )
         provenance[display_name] = {
             "run": checkpoint_path.name,
             "seed": checkpoint["seed"],
             "best_epoch": checkpoint["epoch"],
             "val_loss": checkpoint["val_loss"],
             "loss": checkpoint["loss_name"],
+            "weather_mode": weather_modes[display_name],
         }
 
     station_rows = list(
@@ -149,6 +160,7 @@ def main() -> None:
             "val_loss": run_info.get("val_loss", "N/A"),
             "run": run_info.get("run", "deterministic baseline"),
             "seed": run_info.get("seed", "N/A"),
+            "weather_mode": weather_modes[name],
         })
 
         for station_index, station in enumerate(station_rows):
@@ -158,6 +170,7 @@ def main() -> None:
             )
             station_metrics.append({
                 "model": name,
+                "weather_mode": weather_modes[name],
                 "station": f"S{station_index + 1}",
                 "station_id": station["station_id"],
                 "mae": station_mae,
@@ -166,7 +179,14 @@ def main() -> None:
 
         for hour in (1, 6, 12, 24):
             hour_mae, _ = metrics(prediction[:, hour - 1], target[:, hour - 1], valid[:, hour - 1])
-            horizon_metrics.append({"model": name, "horizon": hour, "mae": hour_mae})
+            horizon_metrics.append(
+                {
+                    "model": name,
+                    "weather_mode": weather_modes[name],
+                    "horizon": hour,
+                    "mae": hour_mae,
+                }
+            )
 
         if name in {
             "1 last-value baseline",
@@ -178,6 +198,7 @@ def main() -> None:
             high_mae, high_rmse = metrics(prediction, target, above_50)
             high_metrics.append({
                 "model": name,
+                "weather_mode": weather_modes[name],
                 "target_count": int(above_50.sum()),
                 "mae": high_mae,
                 "rmse": high_rmse,

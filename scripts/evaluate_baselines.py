@@ -100,11 +100,24 @@ def evaluate_split(
     for baseline_name in BASELINE_NAMES:
         prediction = predictions[baseline_name]
         metrics = masked_metrics(prediction, target, mask)
-        overall_rows.append({"split": split, "baseline": baseline_name, **metrics})
+        overall_rows.append(
+            {
+                "split": split,
+                "baseline": baseline_name,
+                "weather_mode": "baseline (weather unused)",
+                **metrics,
+            }
+        )
         for step in range(24):
             step_metrics = masked_metrics(prediction[:, step], target[:, step], mask[:, step])
             horizon_rows.append(
-                {"split": split, "baseline": baseline_name, "horizon_hour": step + 1, **step_metrics}
+                {
+                    "split": split,
+                    "baseline": baseline_name,
+                    "weather_mode": "baseline (weather unused)",
+                    "horizon_hour": step + 1,
+                    **step_metrics,
+                }
             )
     return overall_rows, horizon_rows, predictions
 

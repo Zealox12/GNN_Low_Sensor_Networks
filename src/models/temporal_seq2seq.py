@@ -13,6 +13,7 @@ class TemporalSeq2Seq(nn.Module):
         horizon: int = 24,
         attention_channels: int = 32,
         use_attention: bool = True,
+        decoder_weather_channels: int = 0,
     ) -> None:
         super().__init__()
         self.horizon = horizon
@@ -28,7 +29,10 @@ class TemporalSeq2Seq(nn.Module):
         self.encoder_attention = nn.Linear(encoder_channels, attention_channels, bias=False)
         self.decoder_attention = nn.Linear(gru_hidden, attention_channels, bias=False)
         self.attention_score = nn.Linear(attention_channels, 1, bias=False)
-        self.decoder_input = nn.Linear(encoder_channels + 1, gru_hidden)
+        self.decoder_input = nn.Linear(
+            encoder_channels + 1 + decoder_weather_channels, gru_hidden
+        )
+        self.decoder_weather_channels = decoder_weather_channels
         self.decoder = nn.GRU(gru_hidden, gru_hidden, batch_first=True)
         self.feedback = nn.Linear(gru_hidden, 1)
         self.encoder_channels = encoder_channels
@@ -41,6 +45,7 @@ class TemporalSeq2Seq(nn.Module):
         teacher_targets: torch.Tensor | None = None,
         teacher_mask: torch.Tensor | None = None,
         teacher_forcing_ratio: float = 0.0,
+        decoder_weather: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         assert spatial_features.ndim == 4, spatial_features.shape
         batch_size, input_steps, num_nodes, input_channels = spatial_features.shape
@@ -52,6 +57,13 @@ class TemporalSeq2Seq(nn.Module):
             assert teacher_mask is not None and teacher_mask.shape == teacher_targets.shape
         else:
             assert teacher_forcing_ratio == 0.0, "teacher targets required when forcing is enabled"
+        if self.decoder_weather_channels:
+            assert decoder_weather is not None
+            assert decoder_weather.shape == (
+                batch_size, self.horizon, num_nodes, self.decoder_weather_channels
+            ), decoder_weather.shape
+        else:
+            assert decoder_weather is None
 
         # Treat stations as the recurrent batch: (B*N, T_in, d_gat).
         station_sequence = spatial_features.permute(0, 2, 1, 3).reshape(
@@ -79,7 +91,16 @@ class TemporalSeq2Seq(nn.Module):
                 context = torch.sum(attention_weights.unsqueeze(-1) * encoder_flat, dim=1)
             else:
                 context = encoder_flat.mean(dim=1)
-            decoder_input = torch.tanh(self.decoder_input(torch.cat((previous_value, context), dim=-1)))
+            decoder_values = [previous_value, context]
+            if decoder_weather is not None:
+                decoder_values.append(
+                    decoder_weather[:, step].reshape(
+                        batch_size * num_nodes, self.decoder_weather_channels
+                    )
+                )
+            decoder_input = torch.tanh(
+                self.decoder_input(torch.cat(decoder_values, dim=-1))
+            )
             decoder_out, decoder_state = self.decoder(decoder_input.unsqueeze(1), decoder_state)
             state = decoder_out[:, 0, :]
             decoded_steps.append(state)

@@ -1,10 +1,13 @@
 
+import math
+
 import torch
 import torch.nn as nn
 
 from src.models.fusion import ForecastFusionHead
 from src.models.spatial_gat import SpatialGAT
 from src.models.temporal_seq2seq import TemporalSeq2Seq
+from src.models.weather_prediction_lstm import WeatherPredictionLSTM
 
 
 class WindGatedSTGNN(nn.Module):
@@ -24,6 +27,8 @@ class WindGatedSTGNN(nn.Module):
 		use_graph: bool = True,
 		use_attention: bool = True,
 		use_future_meteo: bool = True,
+		use_weather_lstm: bool = False,
+		weather_loss_weight: float = 1.0,
 	) -> None:
 		super().__init__()
 		if in_features != 7:
@@ -34,6 +39,14 @@ class WindGatedSTGNN(nn.Module):
 			raise ValueError(f"the handoff target horizon is 24, got {prediction_horizon}")
 
 		self.use_graph = use_graph
+		self.use_weather_lstm = use_weather_lstm
+		if not math.isfinite(weather_loss_weight) or weather_loss_weight < 0:
+			raise ValueError("weather_loss_weight must be finite and non-negative")
+		self.weather_loss_weight = weather_loss_weight
+		self.weather_predictor = (
+			WeatherPredictionLSTM(input_channels=meteo_dim, horizon=prediction_horizon)
+			if use_weather_lstm else None
+		)
 		self.spatial = SpatialGAT(
 			in_features=in_features,
 			hidden_channels=gat_hidden,
@@ -47,6 +60,7 @@ class WindGatedSTGNN(nn.Module):
 			gru_hidden=gru_hidden,
 			horizon=prediction_horizon,
 			use_attention=use_attention,
+			decoder_weather_channels=meteo_dim if use_weather_lstm else 0,
 		)
 		self.fusion = ForecastFusionHead(
 			decoder_channels=gru_hidden,
@@ -60,17 +74,21 @@ class WindGatedSTGNN(nn.Module):
 		self,
 		x_history: torch.Tensor,
 		adjacency: torch.Tensor,
-		future_meteo: torch.Tensor,
+		future_meteo: torch.Tensor | None,
 		y_target: torch.Tensor | None = None,
 		y_mask: torch.Tensor | None = None,
 		teacher_forcing_ratio: float = 0.0,
 		return_attention: bool = False,
-	) -> torch.Tensor | tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+		return_weather_prediction: bool = False,
+	) -> torch.Tensor | tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]] | tuple[torch.Tensor, torch.Tensor]:
 		assert x_history.ndim == 4, f"expected X=(B,24,N,7), got {tuple(x_history.shape)}"
 		batch_size, input_steps, num_nodes, features = x_history.shape
 		assert input_steps == 24 and features == 7, x_history.shape
 		assert adjacency.shape == (batch_size, 24, num_nodes, num_nodes), adjacency.shape
-		assert future_meteo.shape == (batch_size, 24, num_nodes, 2), future_meteo.shape
+		if future_meteo is not None:
+			assert future_meteo.shape == (batch_size, 24, num_nodes, 2), future_meteo.shape
+		if not self.use_weather_lstm:
+			assert future_meteo is not None, "oracle future weather is required when use_weather_lstm=False"
 		if y_target is not None:
 			assert y_target.shape == (batch_size, 24, num_nodes), y_target.shape
 			assert y_mask is not None and y_mask.shape == y_target.shape
@@ -92,15 +110,24 @@ class WindGatedSTGNN(nn.Module):
 
 		# The last observed standardized PM2.5 starts the autoregressive decoder.
 		last_pm25 = x_history[:, -1, :, 0]  # (B, N)
+		predicted_weather = None
+		if self.weather_predictor is not None:
+			predicted_weather = self.weather_predictor(x_history[..., 1:3])
 		decoder_features, context_features = self.temporal(
 			spatial_features,
 			last_pm25,
 			teacher_targets=y_target,
 			teacher_mask=y_mask,
 			teacher_forcing_ratio=teacher_forcing_ratio,
+			decoder_weather=predicted_weather,
 		)
-		prediction = self.fusion(decoder_features, context_features, future_meteo)
+		fusion_weather = predicted_weather if predicted_weather is not None else future_meteo
+		assert fusion_weather is not None
+		prediction = self.fusion(decoder_features, context_features, fusion_weather)
 		assert prediction.shape == (batch_size, 24, num_nodes), prediction.shape
+		if return_weather_prediction:
+			assert predicted_weather is not None, "weather predictions require use_weather_lstm=True"
+			return prediction, predicted_weather
 		if return_attention:
 			return prediction, attention
 		return prediction

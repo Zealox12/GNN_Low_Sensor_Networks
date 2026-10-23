@@ -45,6 +45,8 @@ python scripts/train_model.py --variant C --epochs 60 --batch-size 32 --patience
 
 The model selection validation loss is computed on standardized `Y_target`; for C this is the un-clipped log1p validation space described above. The test period is seasonally shifted (June–August 2026); use validation for model selection and do not tune against test results. The provided `Future_Meteo` uses ERA5 actuals as a perfect-forecast proxy, so oracle-weather results are optimistic compared with operational forecasts.
 
+By default, training uses the oracle `Future_Meteo` arrays; checkpoints and metric CSVs label this mode as `oracle future weather (ERA5 actuals)`. To train the optional weather-prediction branch, use `--use-weather-lstm`. Its LSTM consumes only temperature and humidity from `X_history`, autoregressively predicts the 24 future steps, and supplies those predictions to the PM2.5 decoder and fusion head. A weighted auxiliary MSE loss trains the weather predictions against `Future_Meteo`; set its weight with `--weather-loss-weight` (default `1.0`). In this mode, validation and test forecasts use predicted weather only; actual future weather is used only as the auxiliary validation/training target and never as model input. The validation early-stopping objective is PM2.5 masked loss plus the weighted auxiliary weather MSE.
+
 Run controlled component/loss ablations:
 
 ```powershell

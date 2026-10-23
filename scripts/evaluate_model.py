@@ -108,6 +108,12 @@ def main() -> None:
     checkpoint = torch.load(args.checkpoint, map_location="cpu")
     model = WindGatedSTGNN(**checkpoint["model_config"]).to(device)
     model.load_state_dict(checkpoint["model_state_dict"])
+    weather_mode = checkpoint.get(
+        "weather_mode",
+        "predicted future weather (weather LSTM)"
+        if checkpoint["model_config"].get("use_weather_lstm", False)
+        else "oracle future weather (ERA5 actuals)",
+    )
     variant, mean, std = load_target_transform(args.data_dir)
     stations_path = args.data_dir / "stations_selected.csv"
     if not stations_path.is_file():
@@ -134,7 +140,10 @@ def main() -> None:
         model.eval()
         with torch.no_grad():
             for x_batch, adjacency, meteo, _, _ in loader:
-                prediction_parts.append(model(x_batch.to(device), adjacency.to(device), meteo.to(device)).cpu().numpy())
+                model_meteo = None if model.use_weather_lstm else meteo.to(device)
+                prediction_parts.append(
+                    model(x_batch.to(device), adjacency.to(device), model_meteo).cpu().numpy()
+                )
         prediction_z = np.concatenate(prediction_parts, axis=0)
         predictions = {
             "full_stgnn": inverse_transform(prediction_z, variant, mean, std)
@@ -144,8 +153,11 @@ def main() -> None:
             no_graph_parts: list[np.ndarray] = []
             with torch.no_grad():
                 for x_batch, adjacency, meteo, _, _ in loader:
+                    model_meteo = None if no_graph_model.use_weather_lstm else meteo.to(device)
                     no_graph_parts.append(
-                        no_graph_model(x_batch.to(device), adjacency.to(device), meteo.to(device)).cpu().numpy()
+                        no_graph_model(
+                            x_batch.to(device), adjacency.to(device), model_meteo
+                        ).cpu().numpy()
                     )
             predictions["no_graph"] = inverse_transform(
                 np.concatenate(no_graph_parts, axis=0), variant, mean, std
@@ -165,12 +177,20 @@ def main() -> None:
                             "last_value": baseline_predictions["last_value"]})
         plotted[split] = (predictions, target, mask)
         for name, current_prediction in predictions.items():
-            overall_rows.append({"split": split, "model": name, **masked_metrics(current_prediction, target, mask)})
+            overall_rows.append(
+                {
+                    "split": split,
+                    "model": name,
+                    "weather_mode": weather_mode,
+                    **masked_metrics(current_prediction, target, mask),
+                }
+            )
             for step in range(24):
                 horizon_rows.append(
                     {
                         "split": split,
                         "model": name,
+                        "weather_mode": weather_mode,
                         "horizon_hour": step + 1,
                         **masked_metrics(current_prediction[:, step], target[:, step], mask[:, step]),
                     }
@@ -184,10 +204,19 @@ def main() -> None:
                 )
                 per_station.append(station_metric)
                 if name in {"full_stgnn", "no_graph"}:
-                    station_rows_out.append({"split": split, "model": name, "station_id": station_id, **station_metric})
+                    station_rows_out.append(
+                        {
+                            "split": split,
+                            "model": name,
+                            "weather_mode": weather_mode,
+                            "station_id": station_id,
+                            **station_metric,
+                        }
+                    )
             macro_rows.append({
                 "split": split,
                 "model": name,
+                "weather_mode": weather_mode,
                 "mae": float(np.mean([metric["mae"] for metric in per_station])),
                 "rmse": float(np.mean([metric["rmse"] for metric in per_station])),
                 "r2": float(np.mean([metric["r2"] for metric in per_station])),
