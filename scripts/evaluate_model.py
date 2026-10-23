@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from config import CHECKPOINT_DIR, DATA_DIR, RESULTS_DIR
 from scripts.evaluate_baselines import load_split, make_predictions, masked_metrics, write_csv
 from src.engine.handoff_dataset import HandoffDataset
+from src.engine.target_transforms import inverse_transform, load_target_transform
 from src.models.wind_gated_stgnn import WindGatedSTGNN
 
 
@@ -107,13 +108,11 @@ def main() -> None:
     checkpoint = torch.load(args.checkpoint, map_location="cpu")
     model = WindGatedSTGNN(**checkpoint["model_config"]).to(device)
     model.load_state_dict(checkpoint["model_state_dict"])
-    metadata_path = args.data_dir / "meta" / "handoff_info.json"
-    import json
-
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    pm25_stats = metadata["zscore_stats_train_only"]["pm25"]
-    mean, std = float(pm25_stats["mean"]), float(pm25_stats["std"])
-    station_rows = list(csv.DictReader((args.data_dir / "meta" / "stations_selected.csv").open(encoding="utf-8")))
+    variant, mean, std = load_target_transform(args.data_dir)
+    stations_path = args.data_dir / "stations_selected.csv"
+    if not stations_path.is_file():
+        stations_path = args.data_dir / "meta" / "stations_selected.csv"
+    station_rows = list(csv.DictReader(stations_path.open(encoding="utf-8")))
     station_ids = [row["station_id"] for row in station_rows]
 
     overall_rows: list[dict[str, object]] = []
@@ -137,7 +136,9 @@ def main() -> None:
             for x_batch, adjacency, meteo, _, _ in loader:
                 prediction_parts.append(model(x_batch.to(device), adjacency.to(device), meteo.to(device)).cpu().numpy())
         prediction_z = np.concatenate(prediction_parts, axis=0)
-        predictions = {"full_stgnn": prediction_z * std + mean}
+        predictions = {
+            "full_stgnn": inverse_transform(prediction_z, variant, mean, std)
+        }
         if no_graph_model is not None:
             no_graph_model.eval()
             no_graph_parts: list[np.ndarray] = []
@@ -146,12 +147,15 @@ def main() -> None:
                     no_graph_parts.append(
                         no_graph_model(x_batch.to(device), adjacency.to(device), meteo.to(device)).cpu().numpy()
                     )
-            predictions["no_graph"] = np.concatenate(no_graph_parts, axis=0) * std + mean
+            predictions["no_graph"] = inverse_transform(
+                np.concatenate(no_graph_parts, axis=0), variant, mean, std
+            )
         assert all(prediction.shape == target.shape == mask.shape for prediction in predictions.values())
         baseline_predictions = make_predictions(
             x,
             scaler_mean=mean,
             pm25_std=std,
+            variant=variant,
             train_target_mean=float(
                 np.load(args.data_dir / "train" / "Y_target_raw.npy", mmap_mode="r")
                     [np.load(args.data_dir / "train" / "Y_mask.npy", mmap_mode="r") > 0].mean()

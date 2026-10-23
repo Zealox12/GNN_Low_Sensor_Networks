@@ -1,12 +1,18 @@
 import argparse
 import csv
-import json
 from pathlib import Path
+import sys
 
 import numpy as np
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-DEFAULT_DATA_DIR = Path("data/processed/handoff_t0")
+from config import DATA_DIR
+from src.engine.target_transforms import inverse_transform, load_target_transform
+
+DEFAULT_DATA_DIR = DATA_DIR
 DEFAULT_OUTPUT_DIR = Path("results")
 BASELINE_NAMES = ("last_value", "same_hour_yesterday", "train_mean")
 
@@ -33,6 +39,8 @@ def masked_metrics(
 
 
 def load_split(data_dir: Path, split: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    if split == "val":
+        split = "validation"
     split_dir = data_dir / split
     x = np.load(split_dir / "X_history.npy", mmap_mode="r")  # (S, 24, N, 7)
     target = np.load(split_dir / "Y_target_raw.npy", mmap_mode="r")  # (S, 24, N), ug/m3
@@ -44,10 +52,13 @@ def load_split(data_dir: Path, split: str) -> tuple[np.ndarray, np.ndarray, np.n
 
 
 def make_predictions(
-    x: np.ndarray, scaler_mean: float, pm25_std: float, train_target_mean: float
+    x: np.ndarray,
+    scaler_mean: float,
+    pm25_std: float,
+    train_target_mean: float,
+    variant: str = "A",
 ) -> dict[str, np.ndarray]:
-    # Invert train-standardized PM2.5 inputs; yesterday aligns step-for-step with Y.
-    history_raw = x[..., 0] * np.float32(pm25_std) + np.float32(scaler_mean)  # (S, 24, N)
+    history_raw = inverse_transform(x[..., 0], variant, scaler_mean, pm25_std)
     last_value = np.repeat(history_raw[:, -1:, :], repeats=24, axis=1)
     yesterday = history_raw[:, :24, :]
     train_mean = np.full(yesterday.shape, train_target_mean, dtype=np.float32)
@@ -74,12 +85,15 @@ def write_csv(path: Path, rows: list[dict[str, object]]) -> None:
 def evaluate_split(
     data_dir: Path,
     split: str,
+    variant: str,
     scaler_mean: float,
     pm25_std: float,
     train_target_mean: float,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]], dict[str, np.ndarray]]:
     x, target, mask = load_split(data_dir, split)
-    predictions = make_predictions(x, scaler_mean, pm25_std, train_target_mean)
+    predictions = make_predictions(
+        x, scaler_mean, pm25_std, train_target_mean, variant=variant
+    )
     overall_rows: list[dict[str, object]] = []
     horizon_rows: list[dict[str, object]] = []
 
@@ -101,10 +115,7 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     args = parser.parse_args()
 
-    metadata = json.loads((args.data_dir / "meta" / "handoff_info.json").read_text(encoding="utf-8"))
-    pm25_stats = metadata["zscore_stats_train_only"]["pm25"]
-    scaler_mean = float(pm25_stats["mean"])
-    pm25_std = float(pm25_stats["std"])
+    variant, scaler_mean, pm25_std = load_target_transform(args.data_dir)
     train_y = np.load(args.data_dir / "train" / "Y_target_raw.npy", mmap_mode="r")
     train_mask = np.load(args.data_dir / "train" / "Y_mask.npy", mmap_mode="r")
     train_valid = (train_mask > 0) & np.isfinite(train_y)
@@ -116,7 +127,7 @@ def main() -> None:
     print(f"train-only observed target mean: {train_target_mean:.3f} ug/m3")
     for split in ("val", "test"):
         split_overall, split_horizons, predictions = evaluate_split(
-            args.data_dir, split, scaler_mean, pm25_std, train_target_mean
+            args.data_dir, split, variant, scaler_mean, pm25_std, train_target_mean
         )
         overall_rows.extend(split_overall)
         horizon_rows.extend(split_horizons)

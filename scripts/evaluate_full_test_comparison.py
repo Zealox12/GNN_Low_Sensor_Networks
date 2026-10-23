@@ -1,6 +1,5 @@
 import argparse
 import csv
-import json
 from pathlib import Path
 import sys
 
@@ -15,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from config import CHECKPOINT_DIR, DATA_DIR, RESULTS_DIR
 from scripts.evaluate_baselines import make_predictions
 from src.engine.handoff_dataset import HandoffDataset
+from src.engine.target_transforms import inverse_transform, load_target_transform
 from src.models.wind_gated_stgnn import WindGatedSTGNN
 
 
@@ -66,24 +66,20 @@ def main() -> None:
     mask = np.load(split_dir / "Y_mask.npy", mmap_mode="r")
     if target.shape != mask.shape or x.shape != (target.shape[0], 24, target.shape[2], 7):
         raise ValueError(f"Unexpected test shapes: X={x.shape}, Y={target.shape}, mask={mask.shape}")
-    if target.shape[0] != 1878:
-        raise ValueError(f"Expected the full 1,878-sample test set, got {target.shape[0]}")
     if not np.isin(mask, (0, 1)).all():
         raise ValueError("Y_mask must contain only 0/1 values")
     valid = (mask == 1) & np.isfinite(target)
     if not np.array_equal(mask == 1, np.isfinite(target)):
         raise ValueError("Y_target_raw finite entries do not match Y_mask == 1")
 
-    metadata = json.loads(
-        (args.data_dir / "meta" / "handoff_info.json").read_text(encoding="utf-8")
-    )
-    pm25_stats = metadata["zscore_stats_train_only"]["pm25"]
-    mean, std = float(pm25_stats["mean"]), float(pm25_stats["std"])
+    variant, mean, std = load_target_transform(args.data_dir)
     train_target = np.load(args.data_dir / "train" / "Y_target_raw.npy", mmap_mode="r")
     train_mask = np.load(args.data_dir / "train" / "Y_mask.npy", mmap_mode="r")
     train_valid = (train_mask == 1) & np.isfinite(train_target)
     train_target_mean = float(train_target[train_valid].mean())
-    baseline_predictions = make_predictions(x, mean, std, train_target_mean)
+    baseline_predictions = make_predictions(
+        x, mean, std, train_target_mean, variant=variant
+    )
 
     predictions: dict[str, np.ndarray] = {
         "1 last-value baseline": baseline_predictions["last_value"],
@@ -91,8 +87,11 @@ def main() -> None:
     }
     provenance: dict[str, dict[str, object]] = {}
     test_dataset = HandoffDataset(args.data_dir, "test")
-    if len(test_dataset) != 1878:
-        raise ValueError(f"Dataset loader returned {len(test_dataset)} test samples, expected 1878")
+    if len(test_dataset) != target.shape[0]:
+        raise ValueError(
+            f"Dataset loader returned {len(test_dataset)} test samples, "
+            f"but arrays contain {target.shape[0]}"
+        )
     loader = DataLoader(test_dataset, batch_size=args.batch_size, shuffle=False, num_workers=0)
 
     for display_name, (filename, expected_loss) in MODEL_CHECKPOINTS.items():
@@ -115,7 +114,9 @@ def main() -> None:
                     features.to(device), adjacency.to(device), future_meteo.to(device)
                 )
                 batch_predictions.append(output.cpu().numpy())
-        prediction = np.concatenate(batch_predictions, axis=0) * std + mean
+        prediction = inverse_transform(
+            np.concatenate(batch_predictions, axis=0), variant, mean, std
+        )
         if prediction.shape != target.shape or not np.isfinite(prediction).all():
             raise ValueError(f"Invalid prediction output from {checkpoint_path.name}")
         predictions[display_name] = prediction
