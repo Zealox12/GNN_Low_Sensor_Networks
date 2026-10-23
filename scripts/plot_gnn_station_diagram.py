@@ -1,5 +1,6 @@
 import argparse
 import csv
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 import textwrap
@@ -11,6 +12,8 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 
 def add_panel(fig: plt.Figure, bounds: tuple[float, float, float, float]) -> None:
@@ -33,23 +36,27 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Draw actual station locations and an hourly wind-graph snapshot."
     )
-    parser.add_argument(
-        "--data-dir", type=Path, default=PROJECT_ROOT / "data/processed/handoff_t0"
+    from scripts.plot_data_utils import (
+        add_variant_data_arguments,
+        load_sample_times,
+        load_stations,
+        normalize_split,
+        resolve_data_dir,
     )
-    parser.add_argument("--split", choices=("train", "val", "test"), default="train")
+
+    add_variant_data_arguments(parser)
+    parser.add_argument("--split", choices=("train", "val", "validation", "test"), default="train")
     parser.add_argument("--sample-index", type=int, default=0)
     parser.add_argument(
         "--output", type=Path, default=PROJECT_ROOT / "docs/GNN_STATION_GNN_DIAGRAM.png"
     )
     args = parser.parse_args()
+    args.data_dir = resolve_data_dir(args.variant, args.data_dir)
+    args.split = normalize_split(args.split)
 
-    station_path = args.data_dir / "meta/stations_selected.csv"
-    times_path = args.data_dir / "meta" / f"{args.split}_sample_times.csv"
     graph_path = args.data_dir / args.split / "Wind_Graphs.npy"
-    with station_path.open(encoding="utf-8") as file:
-        stations = list(csv.DictReader(file))
-    with times_path.open(newline="", encoding="utf-8") as file:
-        sample_times = list(csv.DictReader(file))
+    stations = load_stations(args.data_dir)
+    sample_times = load_sample_times(args.data_dir, args.split)
     graphs = np.load(graph_path, mmap_mode="r")
 
     if len(stations) != 5:

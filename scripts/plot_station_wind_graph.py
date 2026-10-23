@@ -1,5 +1,6 @@
 import argparse
 import csv
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 import textwrap
@@ -11,6 +12,8 @@ from matplotlib.patches import Circle, FancyArrowPatch, FancyBboxPatch
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 DEFAULT_OUTPUT = PROJECT_ROOT / "docs/STATION_WIND_GRAPH.png"
 
 
@@ -28,18 +31,25 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Visualize one real wind-directed station graph from the prepared dataset."
     )
-    parser.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "data/processed/handoff_t0")
-    parser.add_argument("--split", choices=("train", "val", "test"), default="train")
+    from scripts.plot_data_utils import (
+        add_variant_data_arguments,
+        load_sample_times,
+        load_stations,
+        normalize_split,
+        resolve_data_dir,
+    )
+
+    add_variant_data_arguments(parser)
+    parser.add_argument("--split", choices=("train", "val", "validation", "test"), default="train")
     parser.add_argument("--sample-index", type=int, default=0)
     parser.add_argument("--hour-index", type=int, default=None, help="Choose a history hour; defaults to the first hour.")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
+    args.data_dir = resolve_data_dir(args.variant, args.data_dir)
+    args.split = normalize_split(args.split)
 
-    meta_dir = args.data_dir / "meta"
-    with (meta_dir / "stations_selected.csv").open(encoding="utf-8", newline="") as file:
-        stations = list(csv.DictReader(file))
-    with (meta_dir / f"{args.split}_sample_times.csv").open(encoding="utf-8", newline="") as file:
-        sample_times = list(csv.DictReader(file))
+    stations = load_stations(args.data_dir)
+    sample_times = load_sample_times(args.data_dir, args.split)
     graphs = np.load(args.data_dir / args.split / "Wind_Graphs.npy", mmap_mode="r")
     features = np.load(args.data_dir / args.split / "X_history.npy", mmap_mode="r")
 

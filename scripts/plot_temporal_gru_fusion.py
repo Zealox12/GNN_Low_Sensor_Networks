@@ -46,12 +46,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Plot actual temporal attention and explain the GRU/fusion stages."
     )
-    parser.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "data/processed/handoff_t0")
+    from scripts.plot_data_utils import add_variant_data_arguments, load_sample_times, resolve_data_dir
+
+    add_variant_data_arguments(parser)
     parser.add_argument("--sample-index", type=int, default=0)
     parser.add_argument("--station-index", type=int, default=0)
     parser.add_argument("--checkpoint", type=Path, default=PROJECT_ROOT / "artifacts/checkpoints/wind_gated_stgnn.pt")
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "docs/TEMPORAL_GRU_FUSION.png")
     args = parser.parse_args()
+    args.data_dir = resolve_data_dir(args.variant, args.data_dir)
 
     from src.models.wind_gated_stgnn import WindGatedSTGNN
 
@@ -64,8 +67,7 @@ def main() -> None:
     if not 0 <= args.station_index < 5:
         raise ValueError("station index must be from 0 to 4")
 
-    with (args.data_dir / "meta" / "train_sample_times.csv").open(encoding="utf-8", newline="") as file:
-        sample_times = list(csv.DictReader(file))
+    sample_times = load_sample_times(args.data_dir, "train")
     checkpoint = torch.load(args.checkpoint, map_location="cpu")
     model = WindGatedSTGNN(**checkpoint["model_config"])
     model.load_state_dict(checkpoint["model_state_dict"])

@@ -1,3 +1,4 @@
+import argparse
 import csv
 import json
 import sys
@@ -19,14 +20,26 @@ if str(PROJECT_ROOT) not in sys.path:
 def main() -> None:
     from src.models.wind_gated_stgnn import WindGatedSTGNN
 
-    data_dir = PROJECT_ROOT / "data/processed/handoff_t0"
+    from scripts.plot_data_utils import (
+        add_variant_data_arguments,
+        load_sample_times,
+        normalize_split,
+        resolve_data_dir,
+    )
+
+    parser = argparse.ArgumentParser(description="Plot a saved GAT message-flow example.")
+    add_variant_data_arguments(parser)
+    parser.add_argument("--split", choices=("train", "val", "validation", "test"), default="train")
+    args = parser.parse_args()
+    data_dir = resolve_data_dir(args.variant, args.data_dir)
+    split = normalize_split(args.split)
     checkpoint_path = PROJECT_ROOT / "artifacts/checkpoints/wind_gated_stgnn.pt"
-    x = torch.from_numpy(np.array(np.load(data_dir / "train/X_history.npy", mmap_mode="r")[:1], copy=True))
+    x = torch.from_numpy(np.array(np.load(data_dir / split / "X_history.npy", mmap_mode="r")[:1], copy=True))
     adjacency = torch.from_numpy(
-        np.array(np.load(data_dir / "train/Wind_Graphs.npy", mmap_mode="r")[:1], copy=True)
+        np.array(np.load(data_dir / split / "Wind_Graphs.npy", mmap_mode="r")[:1], copy=True)
     )
     future = torch.from_numpy(
-        np.array(np.load(data_dir / "train/Future_Meteo.npy", mmap_mode="r")[:1], copy=True)
+        np.array(np.load(data_dir / split / "Future_Meteo.npy", mmap_mode="r")[:1], copy=True)
     )
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
     model = WindGatedSTGNN(**checkpoint["model_config"])
@@ -52,8 +65,7 @@ def main() -> None:
     if weights.shape != (3, 2) or not np.allclose(weights.sum(axis=0), 1.0, atol=1e-5):
         raise ValueError(f"unexpected attention weights for S1: {weights}")
 
-    with (data_dir / "meta/train_sample_times.csv").open(encoding="utf-8", newline="") as file:
-        sample_time = next(csv.DictReader(file))
+    sample_time = load_sample_times(data_dir, split)[0]
     timestamp = datetime.strptime(sample_time["history_start"], "%Y-%m-%d %H:%M:%S")
     matrix = adjacency[0, hour_index].numpy()
 
@@ -209,7 +221,7 @@ def main() -> None:
     fig.savefig(output_path, dpi=210, facecolor=bg, bbox_inches="tight")
     plt.close(fig)
     print(f"saved: {output_path}")
-    print(f"sample=train[0] hour=0 target=S1 incoming={sources.tolist()}")
+    print(f"sample={split}[0] hour=0 target=S1 incoming={sources.tolist()}")
     print("head_attention=" + np.array2string(weights, precision=4))
 
 

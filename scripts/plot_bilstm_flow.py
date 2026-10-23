@@ -13,6 +13,8 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 
 def add_box(ax: plt.Axes, bounds: tuple[float, float, float, float], title: str,
@@ -32,12 +34,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Visualize a real station's GAT sequence and Bi-LSTM encoding."
     )
-    parser.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "data/processed/handoff_t0")
+    from scripts.plot_data_utils import add_variant_data_arguments, load_sample_times, load_stations, resolve_data_dir
+
+    add_variant_data_arguments(parser)
     parser.add_argument("--sample-index", type=int, default=0)
     parser.add_argument("--station-index", type=int, default=0)
     parser.add_argument("--checkpoint", type=Path, default=PROJECT_ROOT / "artifacts/checkpoints/wind_gated_stgnn.pt")
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "docs/BILSTM_WORKING.png")
     args = parser.parse_args()
+    args.data_dir = resolve_data_dir(args.variant, args.data_dir)
 
     from src.models.wind_gated_stgnn import WindGatedSTGNN
 
@@ -49,10 +54,8 @@ def main() -> None:
     if not 0 <= args.station_index < 5:
         raise ValueError("station index must be from 0 to 4")
 
-    with (args.data_dir / "meta" / "stations_selected.csv").open(encoding="utf-8", newline="") as file:
-        stations = list(csv.DictReader(file))
-    with (args.data_dir / "meta" / "train_sample_times.csv").open(encoding="utf-8", newline="") as file:
-        sample_times = list(csv.DictReader(file))
+    stations = load_stations(args.data_dir)
+    sample_times = load_sample_times(args.data_dir, "train")
     checkpoint = torch.load(args.checkpoint, map_location="cpu")
     model = WindGatedSTGNN(**checkpoint["model_config"])
     model.load_state_dict(checkpoint["model_state_dict"])
