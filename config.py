@@ -2,7 +2,12 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-DATA_DIR = PROJECT_ROOT / "data" / "processed" / "handoff_t0"
+VARIANT_DATA_DIRS = {
+    "A": PROJECT_ROOT / "data" / "processed" / "data_A_baseline",
+    "B": PROJECT_ROOT / "data" / "processed" / "data_B_log_transform",
+    "C": PROJECT_ROOT / "data" / "processed" / "data_C_clipped_log_transform",
+}
+DATA_DIR = VARIANT_DATA_DIRS["A"]
 ARTIFACT_DIR = PROJECT_ROOT / "artifacts"
 CHECKPOINT_DIR = ARTIFACT_DIR / "checkpoints"
 RESULTS_DIR = PROJECT_ROOT / "results"

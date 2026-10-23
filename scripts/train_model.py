@@ -12,7 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from config import (
     CHECKPOINT_DIR,
-    DATA_DIR,
+    VARIANT_DATA_DIRS,
     DROPOUT,
     F,
     GAT_HEADS,
@@ -41,17 +41,20 @@ def main() -> None:
     parser.add_argument("--overfit-samples", type=int, default=0)
     parser.add_argument("--no-graph", action="store_true", help="bypass SpatialGAT and feed X_history directly to the temporal model")
     parser.add_argument("--checkpoint", default="wind_gated_stgnn.pt")
-    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    parser.add_argument("--variant", choices=tuple(VARIANT_DATA_DIRS), default="A")
+    parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--checkpoint-dir", type=Path, default=CHECKPOINT_DIR)
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
     args = parser.parse_args()
+    if args.data_dir is None:
+        args.data_dir = VARIANT_DATA_DIRS[args.variant]
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("CUDA was requested, but the selected PyTorch build has no CUDA support")
 
     seed_everything(args.seed)
     device = torch.device("cuda" if args.device == "auto" and torch.cuda.is_available() else args.device if args.device != "auto" else "cpu")
     train_dataset = HandoffDataset(args.data_dir, "train")
-    val_dataset = HandoffDataset(args.data_dir, "val")
+    val_dataset = HandoffDataset(args.data_dir, "validation")
     overfit = args.overfit_samples > 0
     if overfit:
         subset_count = min(args.overfit_samples, len(train_dataset))

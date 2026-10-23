@@ -5,14 +5,16 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 
-DEFAULT_DATA_DIR = Path("data/processed/handoff_t0")
+DEFAULT_DATA_DIR = Path("data/processed/data_A_baseline")
 
 
 class HandoffDataset(Dataset):
     """Load one prepared handoff split as (X, A, Fmeteo, Y, M)."""
 
     def __init__(self, data_dir: str | Path = DEFAULT_DATA_DIR, split: str = "train") -> None:
-        if split not in {"train", "val", "test"}:
+        if split == "val":
+            split = "validation"
+        if split not in {"train", "validation", "test"}:
             raise ValueError(f"split must be train, val, or test; got {split!r}")
 
         split_dir = Path(data_dir) / split
