@@ -1,7 +1,6 @@
 from torch.utils.data import DataLoader
 from src.engine.dataset_dummy import DummyAQIDataset, collate_batch
 from src.models.wind_gated_stgnn import WindGatedSTGNN
-from src.engine.trainer import Trainer
 from src.engine.stress_test import run_sensor_dropout_experiment
 from src.engine.uq import mc_dropout_predict
 from src.engine.plotting import plot_node_predictions
