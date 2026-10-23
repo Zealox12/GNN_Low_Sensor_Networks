@@ -17,31 +17,33 @@ Verify CUDA with `python -c "import torch; print(torch.cuda.is_available(), torc
 
 ## Data And Run Order
 
-The uploaded source handoff is kept unchanged in `data/processed/handoff/`. T0's split and circular-direction transform are reproducible:
+Build the three dataset variants independently from the checked-in raw station-hour table and selected station list:
 
 ```powershell
-python scripts/prepare_handoff_t0.py
+python scripts/build_variants.py
 ```
 
-This writes train/val/test arrays to `data/processed/handoff_t0/`. The 48-hour gaps make the 48-hour history+target windows disjoint. Wind direction is represented by sine and cosine, making the model input feature count `F=7`. PM2.5 targets remain NaN where unobserved; masked losses exclude those entries safely.
+The builder writes to `data/processed_v2/` first and verifies its arrays against each original variant before the data is promoted. Each variant gets its own observed-only training statistics, fit interval, metadata, and outputs. Historical inputs use causal forward-fill for at most six consecutive missing hours; leading and longer gaps become zero in normalized feature space and are marked in `imputed_flag`. Missing PM2.5 targets remain NaN and are excluded by the masked loss.
+
+Variant C deliberately uses different target transforms by split: training PM2.5 targets are clipped at the training-only `Q3 + 3*IQR` threshold, then `log1p` transformed and standardized. Validation and test targets are not clipped; they use `log1p` with the same training-fitted mean and standard deviation. Therefore early stopping evaluates masked Huber loss in the un-clipped log1p validation target space, standardized with the training statistics. This difference is recorded in each variant's `metadata.json`.
 
 Run a small-subset fit diagnostic, then train on the full chronological training set:
 
 ```powershell
-python scripts/train_model.py --overfit-samples 64 --epochs 100 --device auto
-python scripts/train_model.py --epochs 60 --batch-size 32 --patience 10 --device auto
+python scripts/train_model.py --variant A --overfit-samples 64 --epochs 100 --device auto
+python scripts/train_model.py --variant A --epochs 60 --batch-size 32 --patience 10 --device auto
 ```
 
 Training uses AdamW, gradient clipping, ReduceLROnPlateau, masked Huber loss, and early stopping on validation Huber. The best checkpoint is `artifacts/checkpoints/wind_gated_stgnn.pt`; training history is saved under `results/`.
 
-Evaluate validation and test once the checkpoint is selected:
+Train B and C independently by selecting their variant:
 
 ```powershell
-python scripts/evaluate_model.py --device auto
-python scripts/evaluate_baselines.py
+python scripts/train_model.py --variant B --epochs 60 --batch-size 32 --patience 10 --device auto
+python scripts/train_model.py --variant C --epochs 60 --batch-size 32 --patience 10 --device auto
 ```
 
-Evaluation writes overall, per-horizon, and per-station raw PM2.5 metrics (µg/m³) plus plots to `results/`. The test period is seasonally shifted (June–August 2026); use validation for model selection and do not tune against test results. The provided `Future_Meteo` uses ERA5 actuals as a perfect-forecast proxy, so those results are optimistic compared with operational forecasts.
+The model selection validation loss is computed on standardized `Y_target`; for C this is the un-clipped log1p validation space described above. The test period is seasonally shifted (June–August 2026); use validation for model selection and do not tune against test results. The provided `Future_Meteo` uses ERA5 actuals as a perfect-forecast proxy, so oracle-weather results are optimistic compared with operational forecasts.
 
 Run controlled component/loss ablations:
 

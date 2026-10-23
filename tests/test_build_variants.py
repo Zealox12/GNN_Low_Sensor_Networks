@@ -8,6 +8,7 @@ from scripts.build_variants import (
     fit_variant_statistics,
     transform_target,
     verify_c_clip_difference,
+    _metadata_for_variant,
 )
 
 
@@ -92,6 +93,51 @@ class BuildVariantsTests(unittest.TestCase):
         self.assertLessEqual(
             result["maximum_difference_ug_m3"],
             result["maximum_allowed_difference_ug_m3"],
+        )
+
+    def test_c_metadata_documents_clip_fit_and_validation_target_space(self) -> None:
+        original = {
+            "pm25": {
+                "transform": {
+                    "variant": "C",
+                    "transform": "log1p",
+                    "clip_upper": 200.0,
+                    "q1": 20.0,
+                    "q3": 65.0,
+                    "iqr": 45.0,
+                    "mean": 3.5,
+                    "std": 0.8,
+                }
+            }
+        }
+        statistics = {
+            "pm25": {
+                "transform": "clip_then_log1p",
+                "clip_upper": 190.0,
+                "q1": 25.0,
+                "q3": 66.0,
+                "iqr": 41.0,
+                "mean": 3.6,
+                "std": 0.7,
+                "observed_count": 100,
+            },
+            "temperature_2m": {"mean": 20.0, "std": 2.0, "observed_count": 100},
+            "relative_humidity_2m": {"mean": 50.0, "std": 5.0, "observed_count": 100},
+            "wind_speed": {"mean": 4.0, "std": 1.0, "observed_count": 100},
+        }
+        metadata = _metadata_for_variant(
+            original,
+            "C",
+            statistics,
+            {"end_exclusive": "2025-02-01T00:00:00"},
+            {},
+            {},
+        )
+        self.assertEqual(metadata["clip_threshold_comparison"]["old"]["clip_upper"], 200.0)
+        self.assertEqual(metadata["clip_threshold_comparison"]["new"]["clip_upper"], 190.0)
+        self.assertTrue(metadata["clip_threshold_comparison"]["applied_to_training_pm25_targets"])
+        self.assertIn(
+            "un-clipped log1p validation", metadata["early_stopping_validation_loss"]
         )
 
 

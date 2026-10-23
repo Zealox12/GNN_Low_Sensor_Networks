@@ -256,6 +256,14 @@ def _metadata_for_variant(
             "validation/test targets use un-clipped log1p then the same training-only z-score"
         ),
     }[variant]
+    metadata["early_stopping_validation_loss"] = {
+        "A": "masked Huber loss on identity PM2.5 targets standardized with training-only statistics",
+        "B": "masked Huber loss on log1p PM2.5 targets standardized with training-only statistics",
+        "C": (
+            "masked Huber loss on un-clipped log1p validation PM2.5 targets, standardized "
+            "with the mean and standard deviation fit on clipped-log training targets"
+        ),
+    }[variant]
     if variant == "C":
         old_clip = original["pm25"]["transform"]["clip_upper"]
         metadata["clip_threshold_comparison"] = {
@@ -277,6 +285,62 @@ def _metadata_for_variant(
     metadata["graph_reconstruction_audit"] = graph_report
     metadata["arrays"] = {"per_split": list(ARRAY_NAMES)}
     return metadata
+
+
+def refresh_variant_metadata(processed_dir: Path, output_dir: Path) -> None:
+    """Refresh generated metadata without rebuilding or changing any array files."""
+    frame, stations, source_metadata = _read_inputs(Path(processed_dir))
+    boundaries = _check_shared_boundaries(source_metadata)
+    timestamps = pd.DatetimeIndex(sorted(frame["timestamp"].unique()))
+    train_end = timestamps[boundaries["train"][1] - 1] + pd.Timedelta(hours=1)
+    rebuilt_graphs = reconstruct_wind_graphs(
+        stations[["latitude", "longitude"]].to_numpy(dtype=np.float64),
+        frame.pivot(index="timestamp", columns="node_id", values="wind_dir")
+        .reindex(index=timestamps, columns=stations["node_id"])
+        .to_numpy(dtype=np.float64),
+    )
+    graph_report = _graph_agreement(
+        Path(processed_dir),
+        rebuilt_graphs,
+        boundaries,
+        len(stations),
+        int(frame["wind_dir"].isna().sum()),
+    )
+    for variant, folder in VARIANTS.items():
+        statistics = fit_variant_statistics(frame, variant, train_end)
+        fractions: dict[str, Any] = {}
+        for split in SPLITS:
+            x = np.load(
+                Path(output_dir) / folder / split / "X_history.npy", mmap_mode="r"
+            )
+            flags = x[..., 6] > 0
+            fractions[split] = {
+                "overall": float(flags.mean()),
+                "by_station": {
+                    str(int(station.station_id)): float(flags[:, :, index].mean())
+                    for index, station in stations.iterrows()
+                },
+            }
+        interval = {
+            "fit_split": "train",
+            "hour_indices_start_inclusive": boundaries["train"][0],
+            "hour_indices_end_exclusive": boundaries["train"][1],
+            "start_inclusive": timestamps[boundaries["train"][0]].isoformat(),
+            "end_exclusive": train_end.isoformat(),
+            "observed_only": True,
+            "validation_and_test_excluded": True,
+        }
+        metadata = _metadata_for_variant(
+            source_metadata[variant],
+            variant,
+            statistics,
+            interval,
+            fractions,
+            graph_report,
+        )
+        (Path(output_dir) / folder / "metadata.json").write_text(
+            json.dumps(metadata, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
 
 
 def build_variants(
@@ -613,7 +677,11 @@ def verify_built_variants(processed_dir: Path, output_dir: Path) -> dict[str, An
                         raise AssertionError(f"{variant}: saved {field} is not train-only")
         if new_metadata["fit_interval"]["validation_and_test_excluded"] is not True:
             raise AssertionError(f"{variant}: fit interval does not exclude validation/test")
+        if not new_metadata.get("early_stopping_validation_loss"):
+            raise AssertionError(f"{variant}: validation target space is not documented")
         if variant == "C":
+            if "un-clipped log1p validation" not in new_metadata["early_stopping_validation_loss"]:
+                raise AssertionError("C validation loss target space is not documented")
             comparison = new_metadata["clip_threshold_comparison"]
             if (
                 comparison["old"]["clip_upper"]
@@ -859,9 +927,14 @@ def main() -> None:
     )
     parser.add_argument("--processed-dir", type=Path, default=PROCESSED_DIR)
     parser.add_argument("--output-dir", type=Path, default=PROCESSED_DIR.parent / "processed_v2")
-    parser.add_argument("--verify-only", action="store_true")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--verify-only", action="store_true")
+    operation.add_argument("--refresh-metadata", action="store_true")
     args = parser.parse_args()
     if args.verify_only:
+        report = verify_built_variants(args.processed_dir, args.output_dir)
+    elif args.refresh_metadata:
+        refresh_variant_metadata(args.processed_dir, args.output_dir)
         report = verify_built_variants(args.processed_dir, args.output_dir)
     else:
         report = build_variants(args.processed_dir, args.output_dir)
