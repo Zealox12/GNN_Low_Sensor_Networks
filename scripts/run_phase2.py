@@ -580,6 +580,8 @@ def training_command(args: argparse.Namespace) -> str:
         command.extend(["--ablation", args.ablation])
     if getattr(args, "use_weather_lstm", False):
         command.append("--use-weather-lstm")
+    if getattr(args, "smoke_tag", None):
+        command.extend(["--smoke-tag", args.smoke_tag])
     if args.data_dir is not None:
         command.extend(["--data-dir", str(args.data_dir)])
     return subprocess.list2cmdline(command)
@@ -876,7 +878,10 @@ def run(args: argparse.Namespace) -> None:
     result_root = "phase2_weather" if getattr(args, "use_weather_lstm", False) else "phase2"
     base_dir = PROJECT_ROOT / "results" / result_root / args.variant
     if args.mode == "smoke":
-        output_dir = base_dir / f"seed_{args.seed}" / "smoke" / args.device
+        smoke_name = args.device
+        if getattr(args, "smoke_tag", None):
+            smoke_name = f"{smoke_name}_{args.smoke_tag}"
+        output_dir = base_dir / f"seed_{args.seed}" / "smoke" / smoke_name
     elif args.mode == "ablation":
         output_dir = base_dir / f"seed_{args.seed}" / "ablations" / args.ablation
     else:
@@ -1129,6 +1134,10 @@ def main() -> None:
     parser.add_argument("--patience", type=int, default=PATIENCE)
     parser.add_argument("--ablation", choices=("none", *ABLATIONS), default="none")
     parser.add_argument(
+        "--smoke-tag",
+        help="safe alphanumeric, hyphen, or underscore suffix for smoke outputs",
+    )
+    parser.add_argument(
         "--use-weather-lstm",
         action="store_true",
         help="predict future weather from historical weather",
@@ -1142,6 +1151,11 @@ def main() -> None:
         parser.error("An ablation mode requires --ablation.")
     if args.mode != "ablation" and args.ablation != "none":
         parser.error("--ablation can only be used with --mode ablation.")
+    if args.smoke_tag and (
+        args.mode != "smoke"
+        or not all(character.isalnum() or character in "-_" for character in args.smoke_tag)
+    ):
+        parser.error("--smoke-tag is only allowed for smoke runs and must be alphanumeric.")
     if args.batch_size != BATCH_SIZE:
         parser.error(f"Phase 2 batch size is fixed at {BATCH_SIZE}.")
     if args.learning_rate != LEARNING_RATE:

@@ -85,8 +85,8 @@ Do not create this file until the validation decisions are approved. Only then, 
 Use the repository virtual environment. First run the required one-epoch smoke test on variant A on CUDA. The separate parity command compares identical initial weights on one validation batch:
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\run_phase2.py --mode smoke --variant A --device cuda --seed 42 --epochs 1 --batch-size 32 --learning-rate 0.001 --patience 10
-.\.venv\Scripts\python.exe scripts\check_device_parity.py --variant A --seed 42 --output results\phase2\A\seed_42\smoke\device_parity.json
+.\.venv\Scripts\python.exe scripts\run_phase2.py --mode smoke --variant A --device cuda --seed 42 --epochs 1 --batch-size 32 --learning-rate 0.001 --patience 10 --smoke-tag committed
+.\.venv\Scripts\python.exe scripts\check_device_parity.py --variant A --seed 42 --output results\phase2\A\seed_42\smoke\cuda_committed\device_parity.json
 ```
 
 The smoke run uses validation only. The untrained CPU/CUDA validation-batch predictions must agree within `1e-4` absolute error in standardized units. Proceed only if the parity check passes. The smoke log records its device and metrics; compare validation loss with the earlier CPU smoke result before proceeding. Then run each oracle-weather variant with the same settings and seeds 42, 43, and 44:
