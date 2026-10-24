@@ -49,13 +49,15 @@ By default, training uses the oracle `Future_Meteo` arrays; checkpoints and metr
 
 ## Phase 2 Controlled Runs
 
-Use the repository virtual environment and CUDA explicitly. Run the one-epoch A smoke test first; compare its validation loss with the existing CPU smoke result before starting the main runs:
+Use the repository virtual environment. First run one epoch on the rebuilt A data on CPU and CUDA with identical seed, batch size, and no training shuffle:
 
 ```powershell
+.\.venv\Scripts\python.exe scripts\run_phase2.py --mode smoke --variant A --device cpu --seed 42 --epochs 1 --batch-size 32 --learning-rate 0.001 --patience 10
 .\.venv\Scripts\python.exe scripts\run_phase2.py --mode smoke --variant A --device cuda --seed 42 --epochs 1 --batch-size 32 --learning-rate 0.001 --patience 10
+.\.venv\Scripts\python.exe scripts\check_device_parity.py --variant A --seed 42 --output results\phase2\data_A_baseline\smoke\device_parity.json
 ```
 
-Then run the three oracle-weather variants separately:
+The smoke runs are saved under `results/phase2/data_A_baseline/smoke/cpu/` and `smoke/cuda/`. Compare their one-epoch train and validation losses (relative difference up to 5%); the untrained CPU/CUDA validation-batch predictions must agree within `1e-4` absolute error in standardized units. Proceed only if both checks pass. Then run the three oracle-weather variants separately:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_phase2.py --mode main --variant A --device cuda --seed 42 --epochs 60 --batch-size 32 --learning-rate 0.001 --patience 10
