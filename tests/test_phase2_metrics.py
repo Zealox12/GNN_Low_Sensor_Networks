@@ -2,7 +2,12 @@ import unittest
 
 import numpy as np
 
-from scripts.run_phase2 import forecast_timestamps, metric_rows, model_config
+from scripts.run_phase2 import (
+    forecast_timestamps,
+    metric_rows,
+    model_config,
+    seed_metric_summaries,
+)
 
 
 class Phase2MetricTests(unittest.TestCase):
@@ -12,6 +17,8 @@ class Phase2MetricTests(unittest.TestCase):
         target = np.zeros((1, 24, 5), dtype=np.float32)
         mask = np.ones((1, 24, 5), dtype=np.float32)
         mask[0, 0, 0] = 0
+        persistence = np.full((1, 24, 5), 3.0, dtype=np.float32)
+        persistence[0, 2, 2] = np.nan
         yesterday_observed = np.ones((1, 24, 5), dtype=bool)
         yesterday_observed[0, 1, 1] = False
 
@@ -26,6 +33,7 @@ class Phase2MetricTests(unittest.TestCase):
             yesterday_observed,
             ["station-1", "station-2", "station-3", "station-4", "station-5"],
             "none",
+            persistence,
         )
         model_all = next(
             row
@@ -41,10 +49,26 @@ class Phase2MetricTests(unittest.TestCase):
             and row["subset"] == "yesterday_observed"
             and row["scope"] == "overall"
         )
+        model_persistence = next(
+            row
+            for row in rows
+            if row["source"] == "model"
+            and row["subset"] == "persistence_available"
+            and row["scope"] == "overall"
+        )
+        persistence_baseline = next(
+            row
+            for row in rows
+            if row["source"] == "last_observed_persistence"
+            and row["subset"] == "persistence_available"
+            and row["scope"] == "overall"
+        )
         self.assertEqual(model_all["count"], 119)
         self.assertEqual(model_all["mae_ug_m3"], 1.0)
         self.assertEqual(baseline_observed["count"], 118)
         self.assertEqual(baseline_observed["mae_ug_m3"], 2.0)
+        self.assertEqual(model_persistence["count"], 118)
+        self.assertEqual(persistence_baseline["count"], 118)
         self.assertTrue(
             all(
                 row["weather_mode"] == "oracle future weather (ERA5 actuals)"
@@ -68,6 +92,34 @@ class Phase2MetricTests(unittest.TestCase):
             timestamps.tolist(),
             [["2026-07-01T00:00:00Z", "2026-07-01T01:00:00Z"]],
         )
+
+    def test_seed_metric_summaries_report_mean_and_sample_standard_deviation(self) -> None:
+        rows = []
+        for mae, seed, count in ((2.0, "42", 100), (4.0, "43", 120)):
+            rows.append(
+                {
+                    "variant": "A",
+                    "ablation": "none",
+                    "weather_mode": "oracle future weather (ERA5 actuals)",
+                    "split": "validation",
+                    "source": "model",
+                    "subset": "all_valid",
+                    "scope": "overall",
+                    "station_id": "",
+                    "horizon_step": "",
+                    "month": "",
+                    "count": str(count),
+                    "mae_ug_m3": str(mae),
+                    "rmse_ug_m3": str(mae + 1),
+                    "r2": str(0.5),
+                    "seed": seed,
+                }
+            )
+        summary = seed_metric_summaries([({}, [rows[0]]), ({}, [rows[1]])])[0]
+        self.assertEqual(summary["seed_count"], 2)
+        self.assertEqual(summary["count_mean"], 110.0)
+        self.assertEqual(summary["mae_mean"], 3.0)
+        self.assertAlmostEqual(summary["mae_std"], np.sqrt(2.0))
 
 
 if __name__ == "__main__":

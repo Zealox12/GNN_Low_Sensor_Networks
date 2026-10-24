@@ -10,6 +10,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from config import DATA_DIR
+from src.engine.handoff_dataset import require_development_split
 from src.engine.target_transforms import inverse_transform, load_target_transform
 
 DEFAULT_DATA_DIR = DATA_DIR
@@ -39,8 +40,7 @@ def masked_metrics(
 
 
 def load_split(data_dir: Path, split: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    if split == "val":
-        split = "validation"
+    split = require_development_split(split)
     split_dir = data_dir / split
     x = np.load(split_dir / "X_history.npy", mmap_mode="r")  # (S, 24, N, 7)
     target = np.load(split_dir / "Y_target_raw.npy", mmap_mode="r")  # (S, 24, N), ug/m3
@@ -138,7 +138,7 @@ def main() -> None:
     horizon_rows: list[dict[str, object]] = []
     horizon_summary: list[str] = []
     print(f"train-only observed target mean: {train_target_mean:.3f} ug/m3")
-    for split in ("val", "test"):
+    for split in ("validation",):
         split_overall, split_horizons, predictions = evaluate_split(
             args.data_dir, split, variant, scaler_mean, pm25_std, train_target_mean
         )

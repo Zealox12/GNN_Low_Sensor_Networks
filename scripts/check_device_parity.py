@@ -32,7 +32,7 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("results/phase2/data_A_baseline/smoke/device_parity.json"),
+        default=Path("results/phase2/A/seed_42/smoke/device_parity.json"),
     )
     args = parser.parse_args()
     if not torch.cuda.is_available():

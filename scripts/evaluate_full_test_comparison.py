@@ -45,6 +45,15 @@ def write_csv(path: Path, rows: list[dict[str, object]]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
+        description="Legacy unrestricted test evaluation is disabled."
+    )
+    parser.error(
+        "Test evaluation is locked during development. After creating "
+        "results/LOCKED_CONFIG.json and receiving approval, use "
+        "scripts/run_final_test.py."
+    )
+
+    parser = argparse.ArgumentParser(
         description="Evaluate all saved best-validation models on the full masked test set."
     )
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)

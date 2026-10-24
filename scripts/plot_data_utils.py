@@ -17,7 +17,12 @@ def resolve_data_dir(variant: str, data_dir: Path | None) -> Path:
 
 
 def normalize_split(split: str) -> str:
-    return "validation" if split == "val" else split
+    normalized = "validation" if split == "val" else split
+    if normalized not in {"train", "validation"}:
+        raise PermissionError(
+            f"Development plots may not access the {normalized!r} split."
+        )
+    return normalized
 
 
 def load_stations(data_dir: Path) -> list[dict[str, str]]:

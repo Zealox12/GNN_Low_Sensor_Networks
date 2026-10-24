@@ -14,7 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from config import CHECKPOINT_DIR, DATA_DIR, RESULTS_DIR
 from scripts.evaluate_baselines import load_split, make_predictions, masked_metrics, write_csv
-from src.engine.handoff_dataset import HandoffDataset
+from src.engine.handoff_dataset import HandoffDataset, require_development_split
 from src.engine.target_transforms import inverse_transform, load_target_transform
 from src.models.wind_gated_stgnn import WindGatedSTGNN
 
@@ -25,7 +25,7 @@ def predict_split(
     batch_size: int,
     device: torch.device,
 ) -> np.ndarray:
-    dataset = HandoffDataset(DATA_DIR, split)
+    dataset = HandoffDataset(DATA_DIR, require_development_split(split))
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=0)
     prediction_parts: list[np.ndarray] = []
     model.eval()
@@ -94,7 +94,12 @@ def main() -> None:
     parser.add_argument("--no-graph-checkpoint", type=Path)
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR)
-    parser.add_argument("--splits", nargs="+", choices=("val", "test"), default=("val", "test"))
+    parser.add_argument(
+        "--splits",
+        nargs="+",
+        choices=("val", "validation"),
+        default=("validation",),
+    )
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     args = parser.parse_args()
@@ -254,7 +259,7 @@ def main() -> None:
     if no_graph_model is not None and "test" in plotted:
         print("plots: results/ablation_mae_by_horizon.png, results/ablation_mae_by_station.png")
     print(f"metrics: {args.results_dir / 'model_metrics_*.csv'}")
-    print(f"plots: {args.results_dir / 'model_predictions_test.png'}, {args.results_dir / 'model_error_by_horizon.png'}")
+    print(f"plots: {args.results_dir / 'model_predictions_validation.png'}, {args.results_dir / 'model_error_by_horizon.png'}")
 
 
 if __name__ == "__main__":

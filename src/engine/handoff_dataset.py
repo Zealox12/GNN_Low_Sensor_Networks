@@ -8,14 +8,37 @@ from torch.utils.data import DataLoader, Dataset
 DEFAULT_DATA_DIR = Path("data/processed/data_A_baseline")
 
 
+def normalize_split(split: str) -> str:
+    return "validation" if split == "val" else split
+
+
+def require_development_split(split: str) -> str:
+    normalized = normalize_split(split)
+    if normalized not in {"train", "validation"}:
+        raise PermissionError(
+            f"Development code may not access the {normalized!r} split."
+        )
+    return normalized
+
+
 class HandoffDataset(Dataset):
     """Load one prepared handoff split as (X, A, Fmeteo, Y, M)."""
 
-    def __init__(self, data_dir: str | Path = DEFAULT_DATA_DIR, split: str = "train") -> None:
-        if split == "val":
-            split = "validation"
+    def __init__(
+        self,
+        data_dir: str | Path = DEFAULT_DATA_DIR,
+        split: str = "train",
+        *,
+        allow_test_split: bool = False,
+    ) -> None:
+        split = normalize_split(split)
         if split not in {"train", "validation", "test"}:
             raise ValueError(f"split must be train, val, or test; got {split!r}")
+        if split == "test" and not allow_test_split:
+            raise PermissionError(
+                "The test split is locked during development; use the approved "
+                "scripts/run_final_test.py command after creating LOCKED_CONFIG.json."
+            )
 
         split_dir = Path(data_dir) / split
         self.x = np.load(split_dir / "X_history.npy", mmap_mode="r")
@@ -62,7 +85,7 @@ def make_handoff_dataloader(
     """Create a chronological, non-shuffling DataLoader for one split."""
     if batch_size < 1:
         raise ValueError("batch_size must be at least 1")
-    dataset = HandoffDataset(data_dir=data_dir, split=split)
+    dataset = HandoffDataset(data_dir=data_dir, split=require_development_split(split))
     loader = DataLoader(
         dataset,
         batch_size=batch_size,

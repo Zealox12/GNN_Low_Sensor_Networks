@@ -4,11 +4,13 @@ import json
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import torch
 from torch.utils.data import DataLoader
 
@@ -18,12 +20,22 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from config import DROPOUT, F, GAT_HEADS, GAT_HIDDEN, GAT_OUT, GRU_HIDDEN
 from config import LSTM_HIDDEN, SEED, T_OUT, VARIANT_DATA_DIRS, WEATHER_LOSS_WEIGHT
-from src.engine.handoff_dataset import HandoffDataset
+from src.engine.handoff_dataset import (
+    HandoffDataset,
+    require_development_split,
+)
 from src.engine.target_transforms import inverse_transform, load_target_transform
 from src.engine.training import fit, seed_everything
 from src.models.wind_gated_stgnn import WindGatedSTGNN
 
 
+PRE_TEST_RAW_PATH = (
+    PROJECT_ROOT
+    / "data"
+    / "processed"
+    / "stages"
+    / "stage1_raw_pre_test.csv"
+)
 DEFAULT_EPOCHS = 60
 BATCH_SIZE = 32
 LEARNING_RATE = 1e-3
@@ -104,15 +116,23 @@ def model_config(use_weather_lstm: bool, ablation: str = "none") -> dict[str, An
 
 def metric_values(
     prediction: np.ndarray, target: np.ndarray, mask: np.ndarray
-) -> tuple[float, float, int]:
+) -> tuple[float, float, float, int]:
     valid = (mask > 0) & np.isfinite(target)
     if np.any(valid & ~np.isfinite(prediction)):
         raise ValueError("non-finite prediction found for a masked-valid target")
     count = int(valid.sum())
     if count == 0:
-        return float("nan"), float("nan"), 0
-    error = prediction[valid] - target[valid]
-    return float(np.abs(error).mean()), float(np.sqrt(np.square(error).mean())), count
+        return float("nan"), float("nan"), float("nan"), 0
+    actual = target[valid].astype(np.float64)
+    error = prediction[valid].astype(np.float64) - actual
+    total = np.square(actual - actual.mean()).sum()
+    r2 = 1.0 - np.square(error).sum() / total if total > 0 else float("nan")
+    return (
+        float(np.abs(error).mean()),
+        float(np.sqrt(np.square(error).mean())),
+        float(r2),
+        count,
+    )
 
 
 def metric_rows(
@@ -126,19 +146,66 @@ def metric_rows(
     yesterday_observed: np.ndarray,
     station_ids: list[str],
     ablation: str,
+    persistence: np.ndarray | None = None,
+    timestamp_starts: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     valid = (mask > 0) & np.isfinite(target)
-    scopes: list[tuple[str, int | None, int | None]] = [("overall", None, None)]
-    scopes.extend(("station", station_index, None) for station_index in range(len(station_ids)))
-    scopes.extend(("horizon", None, step) for step in range(prediction.shape[1]))
+    scopes: list[tuple[str, int | None, int | None, str]] = [
+        ("overall", None, None, "")
+    ]
+    scopes.extend(
+        ("station", station_index, None, "")
+        for station_index in range(len(station_ids))
+    )
+    scopes.extend(
+        ("horizon", None, step, "") for step in range(prediction.shape[1])
+    )
+    if timestamp_starts is not None:
+        target_ns = (
+            timestamp_starts[:, None]
+            + np.arange(prediction.shape[1], dtype=np.int64)[None, :]
+            * 3_600_000_000_000
+        )
+        month_values = np.datetime_as_string(
+            target_ns.astype("datetime64[ns]").astype("datetime64[M]"), unit="M"
+        )
+        scopes.extend(
+            ("month", None, None, month)
+            for month in sorted(set(month_values.ravel().tolist()))
+        )
 
-    for source, values in (("model", prediction), ("same_hour_yesterday", baseline)):
-        for subset in ("all_valid", "yesterday_observed"):
-            subset_mask = valid.copy()
+    model_subsets = ("all_valid", "yesterday_observed")
+    if persistence is not None:
+        model_subsets += ("persistence_available",)
+    sources: list[tuple[str, np.ndarray, tuple[str, ...]]] = [
+        ("model", prediction, model_subsets),
+        (
+            "same_hour_yesterday",
+            baseline,
+            ("yesterday_observed",),
+        ),
+    ]
+    if persistence is not None:
+        sources.append(
+            (
+                "last_observed_persistence",
+                persistence,
+                ("persistence_available",),
+            )
+        )
+    for source, values, subsets in sources:
+        if source == "model" and np.any(valid & ~np.isfinite(values)):
+            raise ValueError("non-finite model prediction found for a masked-valid target")
+        source_valid = valid & np.isfinite(values)
+        for subset in subsets:
+            subset_mask = source_valid.copy()
             if subset == "yesterday_observed":
                 subset_mask &= yesterday_observed
-            for scope, station_index, step in scopes:
+            elif subset == "persistence_available":
+                assert persistence is not None
+                subset_mask &= np.isfinite(persistence)
+            for scope, station_index, step, scope_month in scopes:
                 if scope == "station":
                     assert station_index is not None
                     selected_prediction = values[:, :, station_index]
@@ -153,13 +220,19 @@ def metric_rows(
                     selected_mask = subset_mask[:, step, :]
                     station_id = ""
                     horizon_step = step + 1
+                elif scope == "month":
+                    selected_prediction = values
+                    selected_target = target
+                    selected_mask = subset_mask & (month_values == scope_month)[:, :, None]
+                    station_id = ""
+                    horizon_step = ""
                 else:
                     selected_prediction = values
                     selected_target = target
                     selected_mask = subset_mask
                     station_id = ""
                     horizon_step = ""
-                mae, rmse, count = metric_values(
+                mae, rmse, r2, count = metric_values(
                     selected_prediction, selected_target, selected_mask
                 )
                 rows.append(
@@ -173,12 +246,76 @@ def metric_rows(
                         "scope": scope,
                         "station_id": station_id,
                         "horizon_step": horizon_step,
+                        "month": scope_month,
                         "mae_ug_m3": mae,
                         "rmse_ug_m3": rmse,
+                        "r2": r2,
                         "count": count,
                     }
                 )
     return rows
+
+
+def raw_observation_baselines(
+    timestamp_starts: np.ndarray, station_ids: list[str]
+) -> tuple[np.ndarray, np.ndarray]:
+    if not PRE_TEST_RAW_PATH.is_file():
+        raise FileNotFoundError(
+            f"Validation baselines require the verified pre-test extract: "
+            f"{PRE_TEST_RAW_PATH}. Restore the verified train/validation-only extract "
+            "before running development evaluation."
+        )
+    raw = pd.read_csv(PRE_TEST_RAW_PATH, parse_dates=["timestamp"])
+    required = {"timestamp", "station_id", "pm25"}
+    if not required.issubset(raw.columns):
+        raise ValueError(f"Pre-test extract is missing columns: {sorted(required - set(raw.columns))}")
+    raw["timestamp"] = pd.to_datetime(raw["timestamp"], utc=True)
+    raw["station_id"] = raw["station_id"].map(
+        lambda value: str(value).strip().removesuffix(".0")
+    )
+    raw["pm25"] = pd.to_numeric(raw["pm25"], errors="coerce")
+    if raw.duplicated(["timestamp", "station_id"]).any():
+        raise ValueError("Pre-test extract has duplicate timestamp/station keys")
+    wide = raw.pivot(index="timestamp", columns="station_id", values="pm25").sort_index()
+    missing = set(station_ids) - set(wide.columns)
+    if missing:
+        raise ValueError(f"Pre-test extract is missing stations: {sorted(missing)}")
+
+    sample_count = len(timestamp_starts)
+    horizon = 24
+    ns_per_hour = 3_600_000_000_000
+    target_ns = timestamp_starts[:, None] + np.arange(horizon)[None, :] * ns_per_hour
+    index_ns = pd.DatetimeIndex(wide.index).asi8
+    yesterday = np.full((sample_count, horizon, len(station_ids)), np.nan, dtype=np.float32)
+    persistence = np.full_like(yesterday, np.nan)
+    for station_index, station_id in enumerate(station_ids):
+        station_values = wide[station_id].to_numpy(dtype=np.float64)
+        yesterday_ns = target_ns - 24 * ns_per_hour
+        yesterday_positions = np.searchsorted(index_ns, yesterday_ns)
+        in_range = yesterday_positions < len(index_ns)
+        clipped = np.clip(yesterday_positions, 0, len(index_ns) - 1)
+        observed_yesterday = (
+            in_range & (index_ns[clipped] == yesterday_ns)
+        )
+        yesterday_values = station_values[clipped]
+        yesterday[:, :, station_index] = np.where(
+            observed_yesterday & np.isfinite(yesterday_values),
+            yesterday_values,
+            np.nan,
+        )
+
+        observed_indices = np.flatnonzero(np.isfinite(station_values))
+        if not observed_indices.size:
+            continue
+        observed_ns = index_ns[observed_indices]
+        observed_values = station_values[observed_indices]
+        origins = timestamp_starts - ns_per_hour
+        last_positions = np.searchsorted(observed_ns, origins, side="right") - 1
+        available = last_positions >= 0
+        last_values = np.full(sample_count, np.nan, dtype=np.float64)
+        last_values[available] = observed_values[last_positions[available]]
+        persistence[:, :, station_index] = last_values[:, None]
+    return yesterday, persistence
 
 
 def evaluate_split(
@@ -190,7 +327,16 @@ def evaluate_split(
     model: WindGatedSTGNN,
     batch_size: int,
     device: torch.device,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+]:
+    split = require_development_split(split)
     dataset = HandoffDataset(data_dir, split)
     loader = DataLoader(
         dataset,
@@ -202,8 +348,6 @@ def evaluate_split(
     predictions: list[np.ndarray] = []
     targets: list[np.ndarray] = []
     masks: list[np.ndarray] = []
-    history_pm25: list[np.ndarray] = []
-    yesterday_observed: list[np.ndarray] = []
     model.eval()
     with torch.no_grad():
         for x, adjacency, future_meteo, target, mask in loader:
@@ -218,8 +362,6 @@ def evaluate_split(
             predictions.append(prediction.cpu().numpy())
             targets.append(target.numpy())
             masks.append(mask.numpy())
-            history_pm25.append(x[..., 0].numpy())
-            yesterday_observed.append(x[..., 6].numpy() == 0)
 
     prediction_raw = inverse_transform(
         np.concatenate(predictions), variant, mean, std
@@ -238,15 +380,22 @@ def evaluate_split(
         raise ValueError(
             f"{variant} inverse-transformed {split} targets do not match raw targets"
         )
-    history_raw = inverse_transform(
-        np.concatenate(history_pm25), variant, mean, std
+    timestamps = np.load(
+        data_dir / split / "timestamps_target_start.npy", mmap_mode="r"
     )
+    timestamps = np.asarray(timestamps, dtype=np.int64)
+    yesterday, persistence = raw_observation_baselines(
+        timestamps, load_station_ids(data_dir)
+    )
+    yesterday_observed = np.isfinite(yesterday)
     return (
         prediction_raw,
         target_raw,
         np.concatenate(masks),
-        history_raw,
-        np.concatenate(yesterday_observed),
+        yesterday,
+        yesterday_observed,
+        persistence,
+        timestamps,
     )
 
 
@@ -286,6 +435,7 @@ def write_predictions(
     yesterday_observed: np.ndarray,
     ablation: str,
 ) -> None:
+    split = require_development_split(split)
     station_ids = load_station_ids(data_dir)
     if len(station_ids) != prediction.shape[2]:
         raise ValueError("station metadata does not match the prediction node count")
@@ -360,6 +510,51 @@ def write_run_config(output_dir: Path, config: dict[str, Any]) -> None:
     )
 
 
+def append_decision_log(config: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    model = lookup(rows, "validation", "model", "all_valid")
+    yesterday = lookup(rows, "validation", "same_hour_yesterday", "yesterday_observed")
+    model_yesterday = lookup(rows, "validation", "model", "yesterday_observed")
+    persistence = lookup(
+        rows, "validation", "last_observed_persistence", "persistence_available"
+    )
+    model_persistence = lookup(
+        rows, "validation", "model", "persistence_available"
+    )
+    log_path = PROJECT_ROOT / "results" / "DECISION_LOG.md"
+    if not log_path.exists():
+        log_path.write_text(
+            "# Development decision log\n\n"
+            "The test split is locked. Entries below contain validation-only evidence; "
+            "runs do not automatically select a variant.\n",
+            encoding="utf-8",
+        )
+    with log_path.open("a", encoding="utf-8") as log:
+        log.write(
+            "\n## "
+            f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} — "
+            f"run evidence: variant {config['variant']}, seed {config['seed']}, "
+            f"{config['ablation']}, {config['weather_mode']}\n\n"
+            f"- Validation model MAE/RMSE: {float(model['mae_ug_m3']):.6f} / "
+            f"{float(model['rmse_ug_m3']):.6f} µg/m³ "
+            f"(R²={float(model['r2']):.6f}, n={model['count']}).\n"
+            f"- Validation same-hour-yesterday paired subset: model "
+            f"MAE/RMSE={float(model_yesterday['mae_ug_m3']):.6f} / "
+            f"{float(model_yesterday['rmse_ug_m3']):.6f}, baseline "
+            f"{float(yesterday['mae_ug_m3']):.6f} / "
+            f"{float(yesterday['rmse_ug_m3']):.6f} µg/m³ "
+            f"(n={yesterday['count']}).\n"
+            f"- Validation last-observed persistence paired subset: model "
+            f"MAE/RMSE={float(model_persistence['mae_ug_m3']):.6f} / "
+            f"{float(model_persistence['rmse_ug_m3']):.6f}, baseline "
+            f"{float(persistence['mae_ug_m3']):.6f} / "
+            f"{float(persistence['rmse_ug_m3']):.6f} µg/m³ "
+            f"(n={persistence['count']}).\n"
+            f"- Best epoch by validation loss: {config['best_epoch']} "
+            f"(loss={config['best_validation_loss']:.8f}).\n"
+            "- Decision: evidence recorded; no model/variant is selected automatically.\n"
+        )
+
+
 def training_command(args: argparse.Namespace) -> str:
     command = [
         sys.executable,
@@ -383,6 +578,8 @@ def training_command(args: argparse.Namespace) -> str:
     ]
     if args.mode == "ablation":
         command.extend(["--ablation", args.ablation])
+    if getattr(args, "use_weather_lstm", False):
+        command.append("--use-weather-lstm")
     if args.data_dir is not None:
         command.extend(["--data-dir", str(args.data_dir)])
     return subprocess.list2cmdline(command)
@@ -426,27 +623,94 @@ def summary_row(config_path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]
         "training_seconds": config["training_seconds"],
         "peak_gpu_memory_gb": config["peak_gpu_memory_gb"],
     }
-    for split in ("validation", "test"):
+    for split in ("validation",):
         model_all = lookup(rows, split, "model", "all_valid")
-        baseline_all = lookup(rows, split, "same_hour_yesterday", "all_valid")
         model_observed = lookup(rows, split, "model", "yesterday_observed")
         baseline_observed = lookup(rows, split, "same_hour_yesterday", "yesterday_observed")
+        persistence = lookup(
+            rows, split, "last_observed_persistence", "persistence_available"
+        )
+        model_persistence = lookup(
+            rows, split, "model", "persistence_available"
+        )
         for prefix, item in (
             ("model", model_all),
-            ("baseline_all_valid", baseline_all),
             ("model_yesterday_observed", model_observed),
+            ("model_persistence_available", model_persistence),
             ("baseline_yesterday_observed", baseline_observed),
+            ("last_observed_persistence", persistence),
         ):
-            summary[f"{split}_{prefix}_mae"] = item["mae_ug_m3"]
-            summary[f"{split}_{prefix}_rmse"] = item["rmse_ug_m3"]
+            for metric_name in ("mae", "rmse", "r2"):
+                summary[f"{split}_{prefix}_{metric_name}"] = item[
+                    f"{metric_name}_ug_m3" if metric_name != "r2" else "r2"
+                ]
     return summary, rows
 
 
+def seed_metric_summaries(
+    entries: list[tuple[dict[str, Any], list[dict[str, Any]]]]
+) -> list[dict[str, Any]]:
+    group_columns = (
+        "variant",
+        "ablation",
+        "weather_mode",
+        "split",
+        "source",
+        "subset",
+        "scope",
+        "station_id",
+        "horizon_step",
+        "month",
+    )
+    groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for _, rows in entries:
+        for row in rows:
+            key = tuple(str(row.get(column, "")) for column in group_columns)
+            groups.setdefault(key, []).append(row)
+
+    summaries: list[dict[str, Any]] = []
+    for key, rows in sorted(groups.items()):
+        summary: dict[str, Any] = dict(zip(group_columns, key))
+        counts = np.asarray([int(row["count"]) for row in rows], dtype=np.float64)
+        summary["seed_count"] = len(rows)
+        summary["count_mean"] = float(counts.mean())
+        summary["count_std"] = float(counts.std(ddof=1)) if counts.size > 1 else 0.0
+        for metric_name, column in (
+            ("mae", "mae_ug_m3"),
+            ("rmse", "rmse_ug_m3"),
+            ("r2", "r2"),
+        ):
+            values = np.asarray(
+                [float(row[column]) for row in rows], dtype=np.float64
+            )
+            finite_values = values[np.isfinite(values)]
+            summary[f"{metric_name}_mean"] = (
+                float(finite_values.mean()) if finite_values.size else float("nan")
+            )
+            summary[f"{metric_name}_std"] = (
+                float(finite_values.std(ddof=1))
+                if finite_values.size > 1
+                else 0.0
+                if finite_values.size == 1
+                else float("nan")
+            )
+        summaries.append(summary)
+    return summaries
+
+
 def comparison_text(
-    rows: list[dict[str, Any]], split: str, subset: str
+    rows: list[dict[str, Any]],
+    split: str,
+    subset: str,
+    baseline_source: str,
 ) -> str:
     model = lookup(rows, split, "model", subset)
-    baseline = lookup(rows, split, "same_hour_yesterday", subset)
+    baseline_subset = (
+        "yesterday_observed"
+        if baseline_source == "same_hour_yesterday"
+        else "persistence_available"
+    )
+    baseline = lookup(rows, split, baseline_source, baseline_subset)
     overall_mae = float(model["mae_ug_m3"]) < float(baseline["mae_ug_m3"])
     overall_rmse = float(model["rmse_ug_m3"]) < float(baseline["rmse_ug_m3"])
     mae_wins: list[int] = []
@@ -454,7 +718,7 @@ def comparison_text(
     for step in range(1, 25):
         model_step = lookup(rows, split, "model", subset, "horizon", step)
         baseline_step = lookup(
-            rows, split, "same_hour_yesterday", subset, "horizon", step
+            rows, split, baseline_source, baseline_subset, "horizon", step
         )
         if float(model_step["mae_ug_m3"]) < float(baseline_step["mae_ug_m3"]):
             mae_wins.append(step)
@@ -468,7 +732,7 @@ def comparison_text(
         else "does not beat baseline by both MAE and RMSE"
     )
     return (
-        f"- {split}, `{subset}`: overall {overall}; "
+        f"- {split}, `{subset}` vs `{baseline_source}`: overall {overall}; "
         f"MAE horizon wins {len(mae_wins)}/24 (steps: {mae_steps}); "
         f"RMSE horizon wins {len(rmse_wins)}/24 (steps: {rmse_steps})."
     )
@@ -476,49 +740,89 @@ def comparison_text(
 
 def write_summary() -> None:
     phase_dir = PROJECT_ROOT / "results" / "phase2"
-    main_config_paths = [
-        phase_dir / folder / "config.json"
-        for folder in (
-            "data_A_baseline",
-            "data_B_log_transform",
-            "data_C_clipped_log_transform",
-        )
-        if (phase_dir / folder / "config.json").is_file()
-    ]
+    main_config_paths = sorted(phase_dir.glob("*/seed_*/config.json"))
     ablation_config_paths = sorted(
-        phase_dir.glob("data_*/ablations/*/config.json")
+        phase_dir.glob("*/seed_*/ablations/*/config.json")
     )
     config_paths = main_config_paths + ablation_config_paths
     if not main_config_paths:
         return
     entries = [summary_row(path) for path in config_paths]
     write_csv(phase_dir / "summary.csv", [entry[0] for entry in entries])
+    write_csv(
+        phase_dir / "validation_seed_metrics.csv",
+        seed_metric_summaries(entries),
+    )
     main_entries = [
         entry for entry in entries if entry[0]["run_type"] == "main"
     ]
-    if len(main_entries) != 3:
+    if not main_entries:
         return
 
-    best = min(main_entries, key=lambda entry: float(entry[0]["validation_model_mae"]))
+    complete_seeds = all(
+        {
+            int(entry[0]["seed"])
+            for entry in main_entries
+            if entry[0]["variant"] == variant
+        }
+        == {42, 43, 44}
+        for variant in ("A", "B", "C")
+    )
+    seed_averages: list[tuple[str, float, float]] = []
+    if complete_seeds:
+        for variant in ("A", "B", "C"):
+            values = np.asarray(
+                [
+                    float(entry[0]["validation_model_mae"])
+                    for entry in main_entries
+                    if entry[0]["variant"] == variant
+                ],
+                dtype=np.float64,
+            )
+            seed_averages.append(
+                (
+                    variant,
+                    float(values.mean()),
+                    float(values.std(ddof=1)) if values.size > 1 else 0.0,
+                )
+            )
+        seed_averages.sort(key=lambda row: row[1])
+        best = seed_averages[0]
+        runner_up = seed_averages[1]
+        lead = runner_up[1] - best[1]
+        lead_exceeds_std = lead > best[2]
+        best_validation_text = (
+            f"Best seed-averaged validation MAE: {best[0]} "
+            f"({best[1]:.4f} µg/m³; seed SD {best[2]:.4f}). "
+            f"Lead over {runner_up[0]} is {lead:.4f} µg/m³ and "
+            f"{'exceeds' if lead_exceeds_std else 'does not exceed'} "
+            "the best variant's seed SD; no variant is selected automatically."
+        )
+    else:
+        best_validation_text = (
+            "Seed-averaged validation ranking is pending: all variants need "
+            "completed seeds 42, 43, and 44."
+        )
     lines = [
         "# Phase 2 main runs",
         "",
         "Weather mode: oracle future weather (ERA5 actuals).",
-        "Validation loss selected the checkpoint; test metrics were computed only after selection.",
+        "Development runs use training and validation splits only. The test split remains locked.",
         "",
-        f"Best validation MAE in raw units: {best[0]['variant']} "
-        f"({float(best[0]['validation_model_mae']):.4f} µg/m³).",
+        best_validation_text,
         "",
-        "| Variant | Ablation | Weather mode | Validation MAE | Validation RMSE | Test MAE | Test RMSE | Best epoch | Train seconds | Peak GPU GB |",
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        "Per-run metrics are in `summary.csv`; per-seed means and standard deviations "
+        "for overall, station, horizon, and month scopes are in "
+        "`validation_seed_metrics.csv`.",
+        "",
+        "| Variant | Seed | Ablation | Weather mode | Validation MAE | Validation RMSE | Best epoch | Train seconds | Peak GPU GB |",
+        "|---|---:|---|---|---:|---:|---:|---:|---:|",
     ]
     for summary, _ in entries:
         lines.append(
-            f"| {summary['variant']} | {summary['ablation']} | {summary['weather_mode']} | "
+            f"| {summary['variant']} | {summary['seed']} | {summary['ablation']} | {summary['weather_mode']} | "
             f"{float(summary['validation_model_mae']):.4f} | "
             f"{float(summary['validation_model_rmse']):.4f} | "
-            f"{float(summary['test_model_mae']):.4f} | "
-            f"{float(summary['test_model_rmse']):.4f} | "
             f"{summary['best_epoch']} | {float(summary['training_seconds']):.1f} | "
             f"{float(summary['peak_gpu_memory_gb']):.3f} |"
         )
@@ -527,19 +831,32 @@ def write_summary() -> None:
         lines.extend(
             ["", f"### Variant {summary['variant']} / {summary['ablation']}"]
         )
-        for split in ("validation", "test"):
-            for subset in ("all_valid", "yesterday_observed"):
-                lines.append(comparison_text(rows, split, subset))
+        lines.append(
+            comparison_text(
+                rows,
+                "validation",
+                "yesterday_observed",
+                "same_hour_yesterday",
+            )
+        )
+        lines.append(
+            comparison_text(
+                rows,
+                "validation",
+                "persistence_available",
+                "last_observed_persistence",
+            )
+        )
     lines.extend(
         [
             "",
             "## Caveats",
             "",
-            "- The test set covers only the monsoon period; test results were not used for selection.",
             "- These main runs use oracle future weather (ERA5 actuals), an optimistic information setting.",
-            "- Log-space transforms and C's input clipping affect the learned scale and the available yesterday baseline values.",
+            "- A and B use log-space target transforms; C additionally clips training targets while validation targets remain unclipped. These choices can affect raw-unit forecast errors; baselines use raw observations.",
             "- The network covers only five stations.",
-            "- These are single-seed results; multi-seed runs are deferred.",
+            "- Means and standard deviations summarize the completed seeds only; "
+            "incomplete variant/seed sets are not ranked.",
             "",
         ]
     )
@@ -556,21 +873,20 @@ def run(args: argparse.Namespace) -> None:
             f"Requested variant {args.variant}, but {variant_data_dir} identifies as {variant}"
         )
 
-    base_dir = PROJECT_ROOT / "results" / "phase2" / VARIANT_DATA_DIRS[args.variant].name
+    result_root = "phase2_weather" if getattr(args, "use_weather_lstm", False) else "phase2"
+    base_dir = PROJECT_ROOT / "results" / result_root / args.variant
     if args.mode == "smoke":
-        output_dir = base_dir / "smoke" / args.device
+        output_dir = base_dir / f"seed_{args.seed}" / "smoke" / args.device
     elif args.mode == "ablation":
-        output_dir = base_dir / "ablations" / args.ablation
+        output_dir = base_dir / f"seed_{args.seed}" / "ablations" / args.ablation
     else:
-        output_dir = base_dir
+        output_dir = base_dir / f"seed_{args.seed}"
     if (output_dir / "config.json").exists():
         raise FileExistsError(
             f"Refusing to overwrite existing Phase 2 run: {output_dir}"
         )
     output_dir.mkdir(parents=True, exist_ok=True)
     use_weather_lstm = getattr(args, "use_weather_lstm", False)
-    if use_weather_lstm:
-        raise ValueError("Weather-LSTM runs are deferred until the second pass is approved.")
     label = run_label(use_weather_lstm)
     device = torch.device(args.device)
     commit_hash = git_commit_hash()
@@ -613,7 +929,7 @@ def run(args: argparse.Namespace) -> None:
             "mean": mean,
             "std": std,
         },
-        "checkpoint_selection": "minimum validation loss only; test metrics are not used for selection",
+        "checkpoint_selection": "minimum validation loss only",
         "git_commit": commit_hash,
         "command": training_command(args),
         "output_dir": str(output_dir),
@@ -703,11 +1019,19 @@ def run(args: argparse.Namespace) -> None:
             selected_model.load_state_dict(best_checkpoint_data["model_state_dict"])
             selected_model.to(device)
             selected_model.eval()
-            splits = ("validation",) if args.mode == "smoke" else ("validation", "test")
+            splits = ("validation",)
             all_metrics: list[dict[str, Any]] = []
             station_ids = load_station_ids(variant_data_dir)
             for split in splits:
-                prediction, target, mask, yesterday, yesterday_observed = evaluate_split(
+                (
+                    prediction,
+                    target,
+                    mask,
+                    yesterday,
+                    yesterday_observed,
+                    persistence,
+                    timestamp_starts,
+                ) = evaluate_split(
                     variant_data_dir,
                     split,
                     variant,
@@ -728,6 +1052,8 @@ def run(args: argparse.Namespace) -> None:
                     yesterday_observed,
                     station_ids,
                     args.ablation,
+                    persistence,
+                    timestamp_starts,
                 )
                 all_metrics.extend(split_metrics)
                 write_predictions(
@@ -767,6 +1093,7 @@ def run(args: argparse.Namespace) -> None:
                 }
             )
             write_run_config(output_dir, config)
+            append_decision_log(config, all_metrics)
             print(
                 f"best_epoch={config['best_epoch']} "
                 f"best_validation_loss={config['best_validation_loss']:.8f}"
@@ -801,6 +1128,11 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, default=LEARNING_RATE)
     parser.add_argument("--patience", type=int, default=PATIENCE)
     parser.add_argument("--ablation", choices=("none", *ABLATIONS), default="none")
+    parser.add_argument(
+        "--use-weather-lstm",
+        action="store_true",
+        help="predict future weather from historical weather",
+    )
     args = parser.parse_args()
     if args.epochs is None:
         args.epochs = 1 if args.mode == "smoke" else DEFAULT_EPOCHS

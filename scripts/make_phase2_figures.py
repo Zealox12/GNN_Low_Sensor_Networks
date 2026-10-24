@@ -28,7 +28,7 @@ from src.models.wind_gated_stgnn import WindGatedSTGNN
 
 PHASE_DIR = PROJECT_ROOT / "results" / "phase2"
 FIGURE_DIR = PHASE_DIR / "figures"
-RAW_PATH = PROJECT_ROOT / "data" / "processed" / "stages" / "stage1_raw_with_nan.csv"
+RAW_PATH = PROJECT_ROOT / "data" / "processed" / "stages" / "stage1_raw_pre_test.csv"
 METRIC_PATH = PHASE_DIR / "metrics_mae_rmse_r2.csv"
 WEATHER_MODE = "oracle future weather (ERA5 actuals)"
 TITLE_SUFFIX = f"{WEATHER_MODE}, seed 42"
@@ -49,9 +49,7 @@ FIGURE_STEMS = (
     "fig09_per_horizon_r2",
     "fig10_horizon_group_summary",
     "fig11_timeseries_validation",
-    "fig12_timeseries_test",
     "fig13_zoom_validation",
-    "fig14_zoom_test",
     "fig15_rolling_mae",
     "fig16_scatter_pred_vs_actual",
     "fig17_error_distribution",
@@ -75,7 +73,7 @@ DISPLAY_NAMES = {
     "persistence": "Last-observed persistence",
 }
 METRICS = ("mae", "rmse", "r2")
-SPLITS = ("validation", "test")
+SPLITS = ("validation",)
 METRIC_LABELS = {
     "mae": "MAE (µg/m3)",
     "rmse": "RMSE (µg/m3)",
@@ -1373,6 +1371,11 @@ def write_readme() -> None:
 
 
 def main() -> None:
+    raise RuntimeError(
+        "This legacy generator includes test-split figures and is disabled. "
+        "Use the validation-only figure generator for development outputs."
+    )
+
     if FIGURE_DIR.exists():
         expected_files = {"README.md"} | {
             f"{stem}.{extension}"
