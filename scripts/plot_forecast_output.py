@@ -14,6 +14,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.engine.target_transforms import inverse_transform
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -69,7 +71,12 @@ def main() -> None:
 
     scaler = json.loads(args.scaler.read_text(encoding="utf-8"))
     pm25_stats = scaler["pm25"]
-    prediction = prediction_z * float(pm25_stats["std"]) + float(pm25_stats["mean"])
+    prediction = inverse_transform(
+        prediction_z,
+        args.variant,
+        float(pm25_stats["mean"]),
+        float(pm25_stats["std"]),
+    )
     if prediction.shape != (24, 5) or not np.isfinite(prediction).all():
         raise ValueError(f"expected finite prediction shape (24, 5), got {prediction.shape}")
 
