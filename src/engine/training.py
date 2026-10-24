@@ -26,7 +26,7 @@ def run_epoch(
     model: WindGatedSTGNN,
     dataloader: DataLoader,
     device: torch.device,
-    criterion: MaskedHuberLoss,
+    criterion: torch.nn.Module,
     optimizer: torch.optim.Optimizer | None = None,
     grad_clip: float = 1.0,
 ) -> dict[str, float]:
@@ -94,17 +94,21 @@ def fit(
     seed: int,
     loss_name: str = "huber",
     weather_loss_weight: float = 1.0,
+    last_checkpoint_path: Path | None = None,
+    weight_decay: float = 1e-4,
+    grad_clip: float = 1.0,
+    huber_delta: float = 1.0,
 ) -> list[dict[str, Any]]:
     seed_everything(seed)
     if not math.isfinite(weather_loss_weight) or weather_loss_weight < 0:
         raise ValueError("weather_loss_weight must be finite and non-negative")
     if loss_name == "huber":
-        criterion = MaskedHuberLoss(delta=1.0)
+        criterion = MaskedHuberLoss(delta=huber_delta)
     elif loss_name == "mse":
         criterion = MaskedMSELoss()
     else:
         raise ValueError(f"unsupported loss: {loss_name}")
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", factor=0.5, patience=max(1, patience // 3)
     )
@@ -117,7 +121,9 @@ def fit(
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
 
     for epoch in range(1, epochs + 1):
-        train_metrics = run_epoch(model, train_loader, device, criterion, optimizer)
+        train_metrics = run_epoch(
+            model, train_loader, device, criterion, optimizer, grad_clip=grad_clip
+        )
         val_metrics = run_epoch(model, val_loader, device, criterion)
         scheduler.step(val_metrics["loss"])
         row = {
@@ -136,6 +142,42 @@ def fit(
             ),
         }
         history.append(row)
+        checkpoint_state = {
+            key: value.detach().cpu().clone()
+            for key, value in model.state_dict().items()
+        }
+        checkpoint_payload = {
+            "model_state_dict": checkpoint_state,
+            "epoch": epoch,
+            "val_loss": val_metrics["loss"],
+            "loss_name": loss_name,
+            "seed": seed,
+            "use_weather_lstm": model.use_weather_lstm,
+            "weather_loss_weight": weather_loss_weight,
+            "weather_mode": row["weather_mode"],
+            "weight_decay": weight_decay,
+            "grad_clip": grad_clip,
+            "huber_delta": huber_delta,
+            "model_config": {
+                "in_features": 7,
+                "gat_hidden": 16,
+                "gat_out": 16,
+                "gat_heads": 2,
+                "lstm_hidden": 32,
+                "gru_hidden": 64,
+                "meteo_dim": 2,
+                "prediction_horizon": 24,
+                "dropout": 0.1,
+                "use_graph": model.use_graph,
+                "use_attention": model.temporal.use_attention,
+                "use_future_meteo": model.fusion.use_future_meteo,
+                "use_weather_lstm": model.use_weather_lstm,
+                "weather_loss_weight": weather_loss_weight,
+            },
+        }
+        if last_checkpoint_path is not None:
+            last_checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(checkpoint_payload, last_checkpoint_path)
         print(
             f"epoch={epoch:03d} train_{loss_name}={row['train_loss']:.6f} "
             f"val_{loss_name}={row['val_loss']:.6f} lr={row['learning_rate']:.2e}"
@@ -143,41 +185,14 @@ def fit(
 
         if val_metrics["loss"] < best_loss:
             best_loss = val_metrics["loss"]
-            best_state = {key: value.detach().cpu().clone() for key, value in model.state_dict().items()}
+            best_state = checkpoint_state
             stale_epochs = 0
-            torch.save(
-                {
-                    "model_state_dict": best_state,
-                    "epoch": epoch,
-                    "val_loss": best_loss,
-                    "loss_name": loss_name,
-                    "seed": seed,
-                    "use_weather_lstm": model.use_weather_lstm,
-                    "weather_loss_weight": weather_loss_weight,
-                    "weather_mode": row["weather_mode"],
-                    "model_config": {
-                        "in_features": 7,
-                        "gat_hidden": 16,
-                        "gat_out": 16,
-                        "gat_heads": 2,
-                        "lstm_hidden": 32,
-                        "gru_hidden": 64,
-                        "meteo_dim": 2,
-                        "prediction_horizon": 24,
-                        "dropout": 0.1,
-                        "use_graph": model.use_graph,
-                        "use_attention": model.temporal.use_attention,
-                        "use_future_meteo": model.fusion.use_future_meteo,
-                        "use_weather_lstm": model.use_weather_lstm,
-                        "weather_loss_weight": weather_loss_weight,
-                    },
-                },
-                checkpoint_path,
-            )
+            checkpoint_payload["val_loss"] = best_loss
+            torch.save(checkpoint_payload, checkpoint_path)
         else:
             stale_epochs += 1
             if stale_epochs >= patience:
-                print(f"early_stop epoch={epoch} best_val_huber={best_loss:.6f}")
+                print(f"early_stop epoch={epoch} best_val_{loss_name}={best_loss:.6f}")
                 break
 
     if best_state is not None:

@@ -35,7 +35,7 @@ from src.models.wind_gated_stgnn import WindGatedSTGNN, count_parameters
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train the Karachi wind-aware ST-GNN.")
     parser.add_argument("--epochs", type=int, default=60)
-    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--patience", type=int, default=10)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--seed", type=int, default=SEED)
@@ -65,6 +65,8 @@ def main() -> None:
     train_dataset = HandoffDataset(args.data_dir, "train")
     val_dataset = HandoffDataset(args.data_dir, "validation")
     overfit = args.overfit_samples > 0
+    train_generator = torch.Generator()
+    train_generator.manual_seed(args.seed)
     if overfit:
         subset_count = min(args.overfit_samples, len(train_dataset))
         train_dataset = Subset(train_dataset, range(subset_count))
@@ -72,7 +74,7 @@ def main() -> None:
         print(f"overfit check: chronological first {subset_count} train samples")
 
     train_loader = DataLoader(
-        train_dataset, batch_size=args.batch_size, shuffle=False,
+        train_dataset, batch_size=args.batch_size, shuffle=True, generator=train_generator,
         num_workers=0, pin_memory=device.type == "cuda",
     )
     val_loader = DataLoader(
