@@ -1,0 +1,11 @@
+split,method,scope,n,metric,value
+validation,A,all_valid,161835,mae,6.13438807691
+validation,B,all_valid,161835,mae,5.40904899606
+validation,C,all_valid,161835,mae,5.34024077927
+validation,same_hour_yesterday,yesterday_observed,158683,mae,5.24203606324
+validation,persistence,all_valid,161835,mae,6.31771746857
+test,A,all_valid,158496,mae,6.38159951413
+test,B,all_valid,158496,mae,5.21981632601
+test,C,all_valid,158496,mae,5.04949034449
+test,same_hour_yesterday,yesterday_observed,154419,mae,4.11318172216
+test,persistence,all_valid,158496,mae,5.8422711427

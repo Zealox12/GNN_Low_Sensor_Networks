@@ -1,0 +1,10 @@
+split,variant,checkpoint,evaluation_mode,device,n,mae_ug_m3
+train,A,best validation-loss checkpoint,eval,cuda,618695,12.867338180541992
+train,B,best validation-loss checkpoint,eval,cuda,618695,14.092616081237793
+train,C,best validation-loss checkpoint,eval,cuda,618695,12.621334075927734
+validation,A,best validation-loss checkpoint,eval,cuda,161835,6.13438807691
+validation,B,best validation-loss checkpoint,eval,cuda,161835,5.40904899606
+validation,C,best validation-loss checkpoint,eval,cuda,161835,5.34024077927
+test,A,best validation-loss checkpoint,eval,cuda,158496,6.38159951413
+test,B,best validation-loss checkpoint,eval,cuda,158496,5.21981632601
+test,C,best validation-loss checkpoint,eval,cuda,158496,5.04949034449
