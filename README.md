@@ -47,13 +47,32 @@ The model selection validation loss is computed on standardized `Y_target`; for 
 
 By default, training uses the oracle `Future_Meteo` arrays; checkpoints and metric CSVs label this mode as `oracle future weather (ERA5 actuals)`. To train the optional weather-prediction branch, use `--use-weather-lstm`. Its LSTM consumes only temperature and humidity from `X_history`, autoregressively predicts the 24 future steps, and supplies those predictions to the PM2.5 decoder and fusion head. A weighted auxiliary MSE loss trains the weather predictions against `Future_Meteo`; set its weight with `--weather-loss-weight` (default `1.0`). In this mode, validation and test forecasts use predicted weather only; actual future weather is used only as the auxiliary validation/training target and never as model input. The validation early-stopping objective is PM2.5 masked loss plus the weighted auxiliary weather MSE.
 
+## Phase 2 Controlled Runs
+
+Use the repository virtual environment and CUDA explicitly. Run the one-epoch A smoke test first; compare its validation loss with the existing CPU smoke result before starting the main runs:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_phase2.py --mode smoke --variant A --device cuda --seed 42 --epochs 1 --batch-size 32 --learning-rate 0.001 --patience 10
+```
+
+Then run the three oracle-weather variants separately:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_phase2.py --mode main --variant A --device cuda --seed 42 --epochs 60 --batch-size 32 --learning-rate 0.001 --patience 10
+.\.venv\Scripts\python.exe scripts\run_phase2.py --mode main --variant B --device cuda --seed 42 --epochs 60 --batch-size 32 --learning-rate 0.001 --patience 10
+.\.venv\Scripts\python.exe scripts\run_phase2.py --mode main --variant C --device cuda --seed 42 --epochs 60 --batch-size 32 --learning-rate 0.001 --patience 10
+```
+
+The fixed settings are AdamW weight decay `1e-4`, gradient clipping `1.0`, masked Huber delta `1.0`, and weather loss weight `1.0`. Training and validation loss curves are in standardized target space; saved forecast and baseline metrics are inverse-transformed to raw µg/m³ and use masked-valid targets. Main outputs go to `results/phase2/data_<variant>/`. Review all three main runs and their summary before starting any ablation; see the following section for the ablation command.
+
 Run controlled component/loss ablations:
 
 ```powershell
-python scripts/run_ablations.py --device auto
+python scripts/run_ablations.py --variant A --device cuda
 ```
 
 This compares no graph, no temporal attention, no future weather, and MSE in place of Huber. Each checkpoint is selected on validation.
+Repeat the command for variants B and C only after reviewing all three main runs and approving the ablations.
 
 To prevent a station with a long raw PM2.5 outage from sending stale values to downwind neighbors, create a strict train-scaled graph variant with an outgoing-edge cutoff:
 
