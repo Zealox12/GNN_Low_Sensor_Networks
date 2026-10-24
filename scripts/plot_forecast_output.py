@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.engine.target_transforms import inverse_transform
+from src.engine.target_transforms import inverse_transform, load_target_transform
 
 
 def main() -> None:
@@ -71,9 +71,10 @@ def main() -> None:
 
     scaler = json.loads(args.scaler.read_text(encoding="utf-8"))
     pm25_stats = scaler["pm25"]
+    variant, _, _ = load_target_transform(args.data_dir)
     prediction = inverse_transform(
         prediction_z,
-        args.variant,
+        variant,
         float(pm25_stats["mean"]),
         float(pm25_stats["std"]),
     )
