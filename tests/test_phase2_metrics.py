@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from scripts.run_phase2 import metric_rows, model_config
+from scripts.run_phase2 import forecast_timestamps, metric_rows, model_config
 
 
 class Phase2MetricTests(unittest.TestCase):
@@ -58,6 +58,16 @@ class Phase2MetricTests(unittest.TestCase):
         self.assertTrue(config["use_attention"])
         self.assertTrue(config["use_future_meteo"])
         self.assertFalse(config["use_weather_lstm"])
+
+    def test_forecast_timestamps_are_iso_utc_strings(self) -> None:
+        starts = np.array(
+            ["2026-07-01T00:00:00"], dtype="datetime64[ns]"
+        ).astype(np.int64)
+        timestamps = forecast_timestamps(starts, 2)
+        self.assertEqual(
+            timestamps.tolist(),
+            [["2026-07-01T00:00:00Z", "2026-07-01T01:00:00Z"]],
+        )
 
 
 if __name__ == "__main__":

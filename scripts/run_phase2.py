@@ -262,6 +262,17 @@ def load_station_ids(data_dir: Path) -> list[str]:
     return [row["station_id"] for row in stations]
 
 
+def forecast_timestamps(timestamp_starts: np.ndarray, horizon: int) -> np.ndarray:
+    timestamps_ns = (
+        timestamp_starts[:, None]
+        + np.arange(horizon, dtype=np.int64)[None, :] * 3_600_000_000_000
+    )
+    iso_strings = np.datetime_as_string(
+        timestamps_ns.astype("datetime64[ns]"), unit="s"
+    )
+    return np.char.add(iso_strings, "Z")
+
+
 def write_predictions(
     path: Path,
     split: str,
@@ -281,14 +292,8 @@ def write_predictions(
     timestamp_starts = np.load(
         data_dir / split / "timestamps_target_start.npy", mmap_mode="r"
     )
-    timestamps_ns = (
-        timestamp_starts[:, None]
-        + np.arange(prediction.shape[1], dtype=np.int64)[None, :]
-        * 3_600_000_000_000
-    )
-    timestamps = (
-        np.datetime_as_string(timestamps_ns.astype("datetime64[ns]"), unit="s")
-        + "Z"
+    timestamps = forecast_timestamps(
+        timestamp_starts, prediction.shape[1]
     )
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
@@ -553,7 +558,7 @@ def run(args: argparse.Namespace) -> None:
 
     base_dir = PROJECT_ROOT / "results" / "phase2" / VARIANT_DATA_DIRS[args.variant].name
     if args.mode == "smoke":
-        output_dir = base_dir / "smoke"
+        output_dir = base_dir / "smoke" / args.device
     elif args.mode == "ablation":
         output_dir = base_dir / "ablations" / args.ablation
     else:
