@@ -746,9 +746,15 @@ def comparison_text(
 
 def write_summary() -> None:
     phase_dir = PROJECT_ROOT / "results" / "phase2"
-    main_config_paths = sorted(phase_dir.glob("*/seed_*/config.json"))
+    main_config_paths = sorted(
+        path
+        for path in phase_dir.glob("*/seed_*/config.json")
+        if (path.parent / "metrics.csv").is_file()
+    )
     ablation_config_paths = sorted(
-        phase_dir.glob("*/seed_*/ablations/*/config.json")
+        path
+        for path in phase_dir.glob("*/seed_*/ablations/*/config.json")
+        if (path.parent / "metrics.csv").is_file()
     )
     config_paths = main_config_paths + ablation_config_paths
     if not main_config_paths:
