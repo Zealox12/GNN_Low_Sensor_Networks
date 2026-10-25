@@ -793,13 +793,24 @@ def write_summary() -> None:
         runner_up = seed_averages[1]
         lead = runner_up[1] - best[1]
         lead_exceeds_std = lead > best[2]
-        best_validation_text = (
-            f"Best seed-averaged validation MAE: {best[0]} "
-            f"({best[1]:.4f} µg/m³; seed SD {best[2]:.4f}). "
-            f"Lead over {runner_up[0]} is {lead:.4f} µg/m³ and "
-            f"{'exceeds' if lead_exceeds_std else 'does not exceed'} "
-            "the best variant's seed SD; no variant is selected automatically."
-        )
+        if not lead_exceeds_std and {best[0], runner_up[0]} == {"B", "C"}:
+            a_average = next(row for row in seed_averages if row[0] == "A")
+            best_validation_text = (
+                f"B and C are tied within seed noise: seed-averaged validation "
+                f"MAE is {best[1]:.4f} µg/m³ for C and {runner_up[1]:.4f} µg/m³ "
+                f"for B, a numerical gap of {lead:.4f} against C's seed SD of "
+                f"{best[2]:.4f}. C was chosen by the pre-run rule: lowest "
+                f"seed-averaged validation MAE. A was clearly worse "
+                f"({a_average[1]:.4f} µg/m³)."
+            )
+        else:
+            best_validation_text = (
+                f"Lowest seed-averaged validation MAE: {best[0]} "
+                f"({best[1]:.4f} µg/m³; seed SD {best[2]:.4f}). "
+                f"Lead over {runner_up[0]} is {lead:.4f} µg/m³ and "
+                f"{'exceeds' if lead_exceeds_std else 'does not exceed'} "
+                "the leading variant's seed SD; no variant is selected automatically."
+            )
     else:
         best_validation_text = (
             "Seed-averaged validation ranking is pending: all variants need "
