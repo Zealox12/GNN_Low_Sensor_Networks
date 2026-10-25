@@ -59,6 +59,8 @@ class Tee:
     def write(self, value: str) -> int:
         self.console.write(value)
         self.log_file.write(value)
+        self.console.flush()
+        self.log_file.flush()
         return len(value)
 
     def flush(self) -> None:
@@ -582,6 +584,8 @@ def training_command(args: argparse.Namespace) -> str:
         command.append("--use-weather-lstm")
     if getattr(args, "smoke_tag", None):
         command.extend(["--smoke-tag", args.smoke_tag])
+    if getattr(args, "run_tag", None):
+        command.extend(["--run-tag", args.run_tag])
     if args.data_dir is not None:
         command.extend(["--data-dir", str(args.data_dir)])
     return subprocess.list2cmdline(command)
@@ -894,7 +898,10 @@ def run(args: argparse.Namespace) -> None:
             smoke_name = f"{smoke_name}_{args.smoke_tag}"
         output_dir = base_dir / f"seed_{args.seed}" / "smoke" / smoke_name
     elif args.mode == "ablation":
-        output_dir = base_dir / f"seed_{args.seed}" / "ablations" / args.ablation
+        ablation_name = args.ablation
+        if getattr(args, "run_tag", None):
+            ablation_name = f"{ablation_name}_{args.run_tag}"
+        output_dir = base_dir / f"seed_{args.seed}" / "ablations" / ablation_name
     else:
         output_dir = base_dir / f"seed_{args.seed}"
     if (output_dir / "config.json").exists():
@@ -1121,10 +1128,23 @@ def run(args: argparse.Namespace) -> None:
         except torch.cuda.OutOfMemoryError:
             print(
                 "CUDA out of memory. Stopping this run without changing batch size "
-                "or falling back to CPU."
+                "or falling back to CPU. "
+                f"allocated_gb={torch.cuda.memory_allocated(device) / (1024**3):.3f} "
+                f"max_allocated_gb={torch.cuda.max_memory_allocated(device) / (1024**3):.3f}"
             )
             raise
+        except RuntimeError as error:
+            if device.type == "cuda" and "out of memory" in str(error).lower():
+                print(
+                    "CUDA runtime reported out of memory. No settings were changed. "
+                    f"allocated_gb={torch.cuda.memory_allocated(device) / (1024**3):.3f} "
+                    f"max_allocated_gb={torch.cuda.max_memory_allocated(device) / (1024**3):.3f}"
+                )
+            raise
         finally:
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+                print("cuda_empty_cache_called=true")
             sys.stdout = original_stdout
     if args.mode in {"main", "ablation"}:
         write_summary()
@@ -1149,6 +1169,10 @@ def main() -> None:
         help="safe alphanumeric, hyphen, or underscore suffix for smoke outputs",
     )
     parser.add_argument(
+        "--run-tag",
+        help="safe alphanumeric, hyphen, or underscore suffix for a fresh run folder",
+    )
+    parser.add_argument(
         "--use-weather-lstm",
         action="store_true",
         help="predict future weather from historical weather",
@@ -1167,6 +1191,11 @@ def main() -> None:
         or not all(character.isalnum() or character in "-_" for character in args.smoke_tag)
     ):
         parser.error("--smoke-tag is only allowed for smoke runs and must be alphanumeric.")
+    if args.run_tag and (
+        args.mode != "ablation"
+        or not all(character.isalnum() or character in "-_" for character in args.run_tag)
+    ):
+        parser.error("--run-tag is only allowed for ablation runs and must be alphanumeric.")
     if args.batch_size != BATCH_SIZE:
         parser.error(f"Phase 2 batch size is fixed at {BATCH_SIZE}.")
     if args.learning_rate != LEARNING_RATE:

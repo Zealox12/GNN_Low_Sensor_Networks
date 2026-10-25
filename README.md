@@ -107,6 +107,8 @@ The fixed settings are AdamW weight decay `1e-4`, gradient clipping `1.0`, maske
 
 Each run records overall, per-station, per-horizon, and per-month validation metrics. `results/phase2/validation_seed_metrics.csv` summarizes the seed mean and sample standard deviation for each scope; `summary.md` reports whether the leading validation MAE gap exceeds the winning variant's seed standard deviation. `results/DECISION_LOG.md` records the validation evidence and settings for each run. These reports do not select a variant automatically.
 
+CUDA run logs and loss-curve CSVs also record current and peak allocated GPU memory after each epoch; the CUDA allocator cache is cleared when each run exits. Use `--run-tag <safe_suffix>` for a fresh ablation output folder when preserving a failed attempt.
+
 Run controlled component/loss ablations:
 
 ```powershell

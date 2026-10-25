@@ -126,6 +126,20 @@ def fit(
         )
         val_metrics = run_epoch(model, val_loader, device, criterion)
         scheduler.step(val_metrics["loss"])
+        gpu_memory: dict[str, float] = {}
+        memory_log = ""
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            allocated_gb = torch.cuda.memory_allocated(device) / (1024**3)
+            max_allocated_gb = torch.cuda.max_memory_allocated(device) / (1024**3)
+            gpu_memory = {
+                "gpu_memory_allocated_gb": allocated_gb,
+                "gpu_max_memory_allocated_gb": max_allocated_gb,
+            }
+            memory_log = (
+                f" gpu_memory_allocated_gb={allocated_gb:.3f}"
+                f" gpu_max_memory_allocated_gb={max_allocated_gb:.3f}"
+            )
         row = {
             "epoch": epoch,
             "train_loss": train_metrics["loss"],
@@ -140,6 +154,7 @@ def fit(
                 if model.use_weather_lstm
                 else "oracle future weather (ERA5 actuals)"
             ),
+            **gpu_memory,
         }
         history.append(row)
         checkpoint_state = {
@@ -181,6 +196,7 @@ def fit(
         print(
             f"epoch={epoch:03d} train_{loss_name}={row['train_loss']:.6f} "
             f"val_{loss_name}={row['val_loss']:.6f} lr={row['learning_rate']:.2e}"
+            f"{memory_log}"
         )
 
         if val_metrics["loss"] < best_loss:
