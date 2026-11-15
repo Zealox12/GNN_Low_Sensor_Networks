@@ -6,7 +6,10 @@ VARIANT_DATA_DIRS = {
     "A": PROJECT_ROOT / "data" / "processed" / "data_A_baseline",
     "B": PROJECT_ROOT / "data" / "processed" / "data_B_log_transform",
     "C": PROJECT_ROOT / "data" / "processed" / "data_C_clipped_log_transform",
+    "D": PROJECT_ROOT / "data" / "processed" / "data_D_zero_filled_masked",
+    "F": PROJECT_ROOT / "data" / "processed" / "data_F_diurnal_wind_uv",
 }
+VARIANT_CHANNELS = {"A": 7, "B": 7, "C": 7, "D": 7, "F": 11}
 DATA_DIR = VARIANT_DATA_DIRS["A"]
 ARTIFACT_DIR = PROJECT_ROOT / "artifacts"
 CHECKPOINT_DIR = ARTIFACT_DIR / "checkpoints"
