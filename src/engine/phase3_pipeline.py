@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
@@ -48,6 +49,34 @@ WEIGHT_DECAY = 1e-4
 GRAD_CLIP = 1.0
 HUBER_DELTA = 1.0
 MAX_EPOCHS = 60
+LOSS_CURVE_COLUMNS = (
+    "epoch",
+    "train_loss",
+    "val_loss",
+    "learning_rate",
+    "train_forecast_loss",
+    "val_forecast_loss",
+    "train_weather_loss",
+    "val_weather_loss",
+    "weather_mode",
+)
+METRIC_COLUMNS = (
+    "variant",
+    "ablation",
+    "weather_mode",
+    "split",
+    "source",
+    "subset",
+    "scope",
+    "station_id",
+    "horizon_step",
+    "month",
+    "mae_ug_m3",
+    "rmse_ug_m3",
+    "r2",
+    "count",
+)
+WEATHER_LABEL = "oracle future weather (ERA5 actuals)"
 
 
 def _utc_now() -> str:
@@ -204,6 +233,206 @@ def _metric_report(
         "nmae": float(overall["nmae"]),
         "baselines": baselines,
     }
+
+
+def _phase3_metric_rows(
+    prediction: np.ndarray,
+    target: np.ndarray,
+    valid: np.ndarray,
+    timestamps: np.ndarray,
+    station_ids: list[str],
+    yesterday_prediction: np.ndarray,
+    yesterday_valid: np.ndarray,
+    last_observed_prediction: np.ndarray,
+    last_observed_valid: np.ndarray,
+    variant: str,
+) -> list[dict[str, Any]]:
+    if target.ndim != 3:
+        raise ValueError("Phase 3 metrics require (samples, horizon, stations) arrays")
+    expected_shape = target.shape
+    for name, values in (
+        ("prediction", prediction),
+        ("valid", valid),
+        ("yesterday_prediction", yesterday_prediction),
+        ("yesterday_valid", yesterday_valid),
+        ("last_observed_prediction", last_observed_prediction),
+        ("last_observed_valid", last_observed_valid),
+    ):
+        if values.shape != expected_shape:
+            raise ValueError(f"{name} must have shape {expected_shape}")
+    if len(station_ids) != target.shape[2]:
+        raise ValueError("station_ids length must match the target station dimension")
+    if timestamps.shape != target.shape[:2]:
+        raise ValueError("timestamps must have shape (samples, horizon)")
+
+    month_values = np.datetime_as_string(
+        timestamps.astype("datetime64[ns]").astype("datetime64[M]"), unit="M"
+    )
+    scopes: list[tuple[str, int | None, int | None, str]] = [
+        ("overall", None, None, "")
+    ]
+    scopes.extend(
+        ("station", station_index, None, "")
+        for station_index in range(len(station_ids))
+    )
+    scopes.extend(
+        ("horizon", None, step, "")
+        for step in range(target.shape[1])
+    )
+    scopes.extend(
+        ("month", None, None, month)
+        for month in sorted(set(month_values.ravel().tolist()))
+    )
+
+    valid = np.asarray(valid, dtype=bool) & np.isfinite(target)
+    yesterday_valid = np.asarray(yesterday_valid, dtype=bool) & valid
+    last_observed_valid = np.asarray(last_observed_valid, dtype=bool) & valid
+    sources = (
+        (
+            "model",
+            prediction,
+            (
+                ("all_valid", valid),
+                ("yesterday_observed", yesterday_valid),
+                ("persistence_available", last_observed_valid),
+            ),
+        ),
+        (
+            "same_hour_yesterday",
+            yesterday_prediction,
+            (("yesterday_observed", yesterday_valid),),
+        ),
+        (
+            "last_observed_persistence",
+            last_observed_prediction,
+            (("persistence_available", last_observed_valid),),
+        ),
+    )
+    rows: list[dict[str, Any]] = []
+    for source, values, subsets in sources:
+        source_valid = valid & np.isfinite(values)
+        for subset, subset_mask in subsets:
+            selected_mask = source_valid & subset_mask
+            for scope, station_index, step, scope_month in scopes:
+                if scope == "station":
+                    assert station_index is not None
+                    selected_values = values[:, :, station_index]
+                    selected_target = target[:, :, station_index]
+                    selected_valid = selected_mask[:, :, station_index]
+                    station_id = station_ids[station_index]
+                    horizon_step: int | str = ""
+                elif scope == "horizon":
+                    assert step is not None
+                    selected_values = values[:, step, :]
+                    selected_target = target[:, step, :]
+                    selected_valid = selected_mask[:, step, :]
+                    station_id = ""
+                    horizon_step = step + 1
+                elif scope == "month":
+                    selected_values = values
+                    selected_target = target
+                    selected_valid = selected_mask & (
+                        month_values == scope_month
+                    )[:, :, None]
+                    station_id = ""
+                    horizon_step = ""
+                else:
+                    selected_values = values
+                    selected_target = target
+                    selected_valid = selected_mask
+                    station_id = ""
+                    horizon_step = ""
+                metrics = metric_values(
+                    selected_target, selected_values, selected_valid
+                )
+                rows.append(
+                    {
+                        "variant": variant,
+                        "ablation": "none",
+                        "weather_mode": WEATHER_LABEL,
+                        "split": "validation",
+                        "source": source,
+                        "subset": subset,
+                        "scope": scope,
+                        "station_id": station_id,
+                        "horizon_step": horizon_step,
+                        "month": scope_month,
+                        "mae_ug_m3": metrics["mae"],
+                        "rmse_ug_m3": metrics["rmse"],
+                        "r2": metrics["r2"],
+                        "count": metrics["n"],
+                    }
+                )
+    return rows
+
+
+def _write_phase3_outputs(
+    output_dir: Path,
+    history: list[dict[str, Any]],
+    best_epoch: int,
+    prediction: np.ndarray,
+    target: np.ndarray,
+    valid: np.ndarray,
+    timestamps: np.ndarray,
+    station_ids: list[str],
+    yesterday_prediction: np.ndarray,
+    yesterday_valid: np.ndarray,
+    last_observed_prediction: np.ndarray,
+    last_observed_valid: np.ndarray,
+    variant: str,
+    seed: int,
+) -> tuple[Path, Path, Path]:
+    if not history:
+        raise ValueError("Cannot write loss curves for empty training history")
+    if not 1 <= best_epoch <= max(int(row["epoch"]) for row in history):
+        raise ValueError(f"best_epoch {best_epoch} is not present in history")
+
+    loss_csv_path = output_dir / "loss_curves.csv"
+    with loss_csv_path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=LOSS_CURVE_COLUMNS)
+        writer.writeheader()
+        writer.writerows(
+            {column: row[column] for column in LOSS_CURVE_COLUMNS}
+            for row in history
+        )
+
+    loss_png_path = output_dir / "loss_curves.png"
+    epochs = [int(row["epoch"]) for row in history]
+    figure, axis = plt.subplots(figsize=(8, 5))
+    axis.plot(epochs, [float(row["train_loss"]) for row in history], label="train")
+    axis.plot(
+        epochs,
+        [float(row["val_loss"]) for row in history],
+        label="validation",
+    )
+    axis.axvline(best_epoch, color="gray", linestyle="--", label="best epoch")
+    axis.set_xlabel("Epoch")
+    axis.set_ylabel("Masked loss (standardized target space)")
+    axis.set_title(f"{variant} seed {seed} (validation)")
+    axis.grid(True, alpha=0.25)
+    axis.legend()
+    figure.tight_layout()
+    figure.savefig(loss_png_path, dpi=160)
+    plt.close(figure)
+
+    metrics_path = output_dir / "metrics.csv"
+    metric_rows = _phase3_metric_rows(
+        prediction,
+        target,
+        valid,
+        timestamps,
+        station_ids,
+        yesterday_prediction,
+        yesterday_valid,
+        last_observed_prediction,
+        last_observed_valid,
+        variant,
+    )
+    with metrics_path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=METRIC_COLUMNS)
+        writer.writeheader()
+        writer.writerows(metric_rows)
+    return loss_csv_path, loss_png_path, metrics_path
 
 
 def _write_validation_predictions(
@@ -492,6 +721,9 @@ def run_phase3(args: Any) -> None:
         huber_delta=HUBER_DELTA,
     )
     training_seconds = time.perf_counter() - training_started
+    if not history:
+        raise RuntimeError("Training returned no epoch history")
+    best_epoch = min(history, key=lambda row: float(row["val_loss"]))["epoch"]
     checkpoint = torch.load(output_dir / "best.pt", map_location="cpu")
     selected_model = WindGatedSTGNN(**checkpoint["model_config"])
     selected_model.load_state_dict(checkpoint["model_state_dict"])
@@ -550,6 +782,22 @@ def run_phase3(args: Any) -> None:
         yesterday_valid,
         last_observed_prediction,
         last_observed_valid,
+    )
+    loss_csv_path, loss_png_path, metrics_path = _write_phase3_outputs(
+        output_dir,
+        history,
+        int(best_epoch),
+        prediction_raw,
+        target_raw,
+        valid,
+        timestamps,
+        station_ids,
+        yesterday_prediction,
+        yesterday_valid,
+        last_observed_prediction,
+        last_observed_valid,
+        variant,
+        args.seed,
     )
     _write_validation_predictions(
         output_dir / "validation_predictions.csv",
@@ -618,3 +866,6 @@ def run_phase3(args: Any) -> None:
         json.dumps(run_log, indent=2, sort_keys=True, allow_nan=False) + "\n",
         encoding="utf-8",
     )
+    print(f"loss_curves_csv={loss_csv_path}")
+    print(f"loss_curves_png={loss_png_path}")
+    print(f"metrics_csv={metrics_path}")
