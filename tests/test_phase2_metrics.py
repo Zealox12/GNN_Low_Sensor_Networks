@@ -1,8 +1,12 @@
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
+import torch
 
 from scripts.run_phase2 import (
+    evaluate_split,
     forecast_timestamps,
     metric_rows,
     model_config,
@@ -10,7 +14,73 @@ from scripts.run_phase2 import (
 )
 
 
+class _EvaluationDataset(torch.utils.data.Dataset):
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, ...]:
+        return (
+            torch.zeros((24, 5, 7)),
+            torch.eye(5, dtype=torch.int8).expand(24, 5, 5).contiguous(),
+            torch.zeros((24, 5, 2)),
+            torch.zeros((24, 5)),
+            torch.ones((24, 5)),
+        )
+
+
+class _ZeroPredictionModel:
+    use_weather_lstm = False
+
+    def eval(self) -> None:
+        return None
+
+    def __call__(
+        self,
+        x: torch.Tensor,
+        adjacency: torch.Tensor,
+        future_meteo: torch.Tensor,
+    ) -> torch.Tensor:
+        return torch.zeros((x.shape[0], 24, 5))
+
+
 class Phase2MetricTests(unittest.TestCase):
+    def test_isolated_regression_can_skip_missing_raw_baseline_extract(self) -> None:
+        raw_targets = np.zeros((1, 24, 5), dtype=np.float32)
+        timestamps = np.array([1_700_000_000_000_000_000], dtype=np.int64)
+
+        def load_array(path: str | Path, **kwargs: object) -> np.ndarray:
+            if Path(path).name == "Y_target_raw.npy":
+                return raw_targets
+            if Path(path).name == "timestamps_target_start.npy":
+                return timestamps
+            raise AssertionError(f"unexpected array read: {path}")
+
+        with (
+            patch(
+                "scripts.run_phase2.HandoffDataset",
+                return_value=_EvaluationDataset(),
+            ),
+            patch(
+                "scripts.run_phase2.raw_observation_baselines",
+                side_effect=AssertionError("raw baseline file must not be read"),
+            ),
+            patch("scripts.run_phase2.np.load", side_effect=load_array),
+        ):
+            result = evaluate_split(
+                Path("isolated-regression"),
+                "validation",
+                "A",
+                0.0,
+                1.0,
+                _ZeroPredictionModel(),
+                32,
+                torch.device("cpu"),
+                include_raw_baselines=False,
+            )
+        self.assertTrue(np.isnan(result[3]).all())
+        self.assertFalse(result[4].any())
+        self.assertTrue(np.isnan(result[5]).all())
+
     def test_metrics_use_valid_targets_and_pairwise_observed_subset(self) -> None:
         prediction = np.ones((1, 24, 5), dtype=np.float32)
         baseline = np.full((1, 24, 5), 2.0, dtype=np.float32)

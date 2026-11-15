@@ -333,6 +333,7 @@ def evaluate_split(
     model: WindGatedSTGNN,
     batch_size: int,
     device: torch.device,
+    include_raw_baselines: bool = True,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -390,9 +391,13 @@ def evaluate_split(
         data_dir / split / "timestamps_target_start.npy", mmap_mode="r"
     )
     timestamps = np.asarray(timestamps, dtype=np.int64)
-    yesterday, persistence = raw_observation_baselines(
-        timestamps, load_station_ids(data_dir)
-    )
+    if include_raw_baselines:
+        yesterday, persistence = raw_observation_baselines(
+            timestamps, load_station_ids(data_dir)
+        )
+    else:
+        yesterday = np.full_like(prediction_raw, np.nan, dtype=np.float32)
+        persistence = np.full_like(prediction_raw, np.nan, dtype=np.float32)
     yesterday_observed = np.isfinite(yesterday)
     return (
         prediction_raw,
@@ -1087,6 +1092,7 @@ def run(args: argparse.Namespace) -> None:
                     selected_model,
                     args.batch_size,
                     device,
+                    include_raw_baselines=alternate_output_root is None,
                 )
                 split_metrics = metric_rows(
                     split,
