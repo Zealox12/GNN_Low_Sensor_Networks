@@ -1,0 +1,2 @@
+epoch,train_loss,val_loss,learning_rate,train_forecast_loss,val_forecast_loss,train_weather_loss,val_weather_loss,weather_mode
+1,0.22728095590173034,0.06135435520867862,0.001,0.22728095590173034,0.06135435520867862,0.0,0.0,oracle future weather (ERA5 actuals)

@@ -1,0 +1,30 @@
+run=main variant=C weather_mode=oracle future weather (ERA5 actuals)
+device=cuda device_name=NVIDIA GeForce RTX 4050 Laptop GPU
+seed=43 torch=2.0.1+cu118 cuda=11.8 cudnn_deterministic=True cudnn_benchmark=False
+command="F:\Habib\Semester 7\Deep Learning\GNN_Low_Sensor_Networks\.venv\Scripts\python.exe" scripts/run_phase2.py --mode main --variant C --device cuda --seed 43 --epochs 60 --batch-size 32 --learning-rate 0.001 --patience 10
+hyperparameters={"batch_size": 32, "epochs_requested": 60, "grad_clip": 1.0, "huber_delta": 1.0, "learning_rate": 0.001, "patience": 10, "weather_loss_weight": 1.0, "weight_decay": 0.0001}
+epoch=001 train_huber=0.194135 val_huber=0.097914 lr=1.00e-03
+epoch=002 train_huber=0.149403 val_huber=0.091063 lr=1.00e-03
+epoch=003 train_huber=0.141075 val_huber=0.087846 lr=1.00e-03
+epoch=004 train_huber=0.135042 val_huber=0.087150 lr=1.00e-03
+epoch=005 train_huber=0.130173 val_huber=0.093686 lr=1.00e-03
+epoch=006 train_huber=0.124233 val_huber=0.085036 lr=1.00e-03
+epoch=007 train_huber=0.119206 val_huber=0.082350 lr=1.00e-03
+epoch=008 train_huber=0.113653 val_huber=0.081866 lr=1.00e-03
+epoch=009 train_huber=0.108856 val_huber=0.089111 lr=1.00e-03
+epoch=010 train_huber=0.104207 val_huber=0.093632 lr=1.00e-03
+epoch=011 train_huber=0.099536 val_huber=0.078590 lr=1.00e-03
+epoch=012 train_huber=0.096263 val_huber=0.082250 lr=1.00e-03
+epoch=013 train_huber=0.092162 val_huber=0.085613 lr=1.00e-03
+epoch=014 train_huber=0.090132 val_huber=0.085367 lr=1.00e-03
+epoch=015 train_huber=0.086828 val_huber=0.080534 lr=5.00e-04
+epoch=016 train_huber=0.082277 val_huber=0.083456 lr=5.00e-04
+epoch=017 train_huber=0.080664 val_huber=0.081072 lr=5.00e-04
+epoch=018 train_huber=0.078891 val_huber=0.082965 lr=5.00e-04
+epoch=019 train_huber=0.077808 val_huber=0.083298 lr=2.50e-04
+epoch=020 train_huber=0.075860 val_huber=0.081198 lr=2.50e-04
+epoch=021 train_huber=0.074974 val_huber=0.083393 lr=2.50e-04
+early_stop epoch=21 best_val_huber=0.078590
+validation: model MAE=5.2210 RMSE=8.3647 valid=161835
+best_epoch=11 best_validation_loss=0.07859041
+training_seconds=264.4 peak_gpu_memory_gb=0.060

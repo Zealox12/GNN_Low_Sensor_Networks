@@ -1,0 +1,27 @@
+run=main variant=B weather_mode=oracle future weather (ERA5 actuals)
+device=cuda device_name=NVIDIA GeForce RTX 4050 Laptop GPU
+seed=44 torch=2.0.1+cu118 cuda=11.8 cudnn_deterministic=True cudnn_benchmark=False
+command="F:\Habib\Semester 7\Deep Learning\GNN_Low_Sensor_Networks\.venv\Scripts\python.exe" scripts/run_phase2.py --mode main --variant B --device cuda --seed 44 --epochs 60 --batch-size 32 --learning-rate 0.001 --patience 10
+hyperparameters={"batch_size": 32, "epochs_requested": 60, "grad_clip": 1.0, "huber_delta": 1.0, "learning_rate": 0.001, "patience": 10, "weather_loss_weight": 1.0, "weight_decay": 0.0001}
+epoch=001 train_huber=0.190429 val_huber=0.113338 lr=1.00e-03
+epoch=002 train_huber=0.150441 val_huber=0.088833 lr=1.00e-03
+epoch=003 train_huber=0.143883 val_huber=0.087288 lr=1.00e-03
+epoch=004 train_huber=0.137513 val_huber=0.092691 lr=1.00e-03
+epoch=005 train_huber=0.131969 val_huber=0.086413 lr=1.00e-03
+epoch=006 train_huber=0.126328 val_huber=0.089347 lr=1.00e-03
+epoch=007 train_huber=0.121206 val_huber=0.090494 lr=1.00e-03
+epoch=008 train_huber=0.115686 val_huber=0.085173 lr=1.00e-03
+epoch=009 train_huber=0.111753 val_huber=0.087033 lr=1.00e-03
+epoch=010 train_huber=0.105904 val_huber=0.087197 lr=1.00e-03
+epoch=011 train_huber=0.102286 val_huber=0.091946 lr=1.00e-03
+epoch=012 train_huber=0.097460 val_huber=0.088179 lr=5.00e-04
+epoch=013 train_huber=0.092239 val_huber=0.095185 lr=5.00e-04
+epoch=014 train_huber=0.090092 val_huber=0.094255 lr=5.00e-04
+epoch=015 train_huber=0.088135 val_huber=0.099359 lr=5.00e-04
+epoch=016 train_huber=0.087197 val_huber=0.101604 lr=2.50e-04
+epoch=017 train_huber=0.084365 val_huber=0.100528 lr=2.50e-04
+epoch=018 train_huber=0.083245 val_huber=0.090194 lr=2.50e-04
+early_stop epoch=18 best_val_huber=0.085173
+validation: model MAE=5.4707 RMSE=8.9571 valid=161835
+best_epoch=8 best_validation_loss=0.08517295
+training_seconds=229.5 peak_gpu_memory_gb=0.060

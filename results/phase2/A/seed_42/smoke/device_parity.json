@@ -1,0 +1,18 @@
+{
+  "cuda_device": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "cuda_version": "11.8",
+  "initial_weights_identical": true,
+  "max_absolute_difference_standardized": 2.5779008865356445e-06,
+  "passed": true,
+  "prediction_shape": [
+    32,
+    24,
+    5
+  ],
+  "seed": 42,
+  "tolerance": 0.0001,
+  "torch_version": "2.0.1+cu118",
+  "validation_batch_size": 32,
+  "variant": "A",
+  "weather_mode": "oracle future weather (ERA5 actuals)"
+}

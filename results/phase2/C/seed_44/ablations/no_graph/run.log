@@ -1,0 +1,22 @@
+run=ablation variant=C weather_mode=oracle future weather (ERA5 actuals)
+device=cuda device_name=NVIDIA GeForce RTX 4050 Laptop GPU
+seed=44 torch=2.0.1+cu118 cuda=11.8 cudnn_deterministic=True cudnn_benchmark=False
+command="F:\Habib\Semester 7\Deep Learning\GNN_Low_Sensor_Networks\.venv\Scripts\python.exe" scripts/run_phase2.py --mode ablation --variant C --device cuda --seed 44 --epochs 60 --batch-size 32 --learning-rate 0.001 --patience 10 --ablation no_graph
+hyperparameters={"batch_size": 32, "epochs_requested": 60, "grad_clip": 1.0, "huber_delta": 1.0, "learning_rate": 0.001, "patience": 10, "weather_loss_weight": 1.0, "weight_decay": 0.0001}
+epoch=001 train_huber=0.168044 val_huber=0.079876 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=002 train_huber=0.138570 val_huber=0.074405 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=003 train_huber=0.131671 val_huber=0.077158 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=004 train_huber=0.125770 val_huber=0.090765 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=005 train_huber=0.120911 val_huber=0.080305 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=006 train_huber=0.116447 val_huber=0.086282 lr=5.00e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=007 train_huber=0.111441 val_huber=0.075992 lr=5.00e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=008 train_huber=0.108100 val_huber=0.094357 lr=5.00e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=009 train_huber=0.105623 val_huber=0.084500 lr=5.00e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=010 train_huber=0.102642 val_huber=0.077328 lr=2.50e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=011 train_huber=0.099181 val_huber=0.088989 lr=2.50e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+epoch=012 train_huber=0.097392 val_huber=0.088656 lr=2.50e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.055
+early_stop epoch=12 best_val_huber=0.074405
+validation: model MAE=5.0886 RMSE=8.2260 valid=161835
+best_epoch=2 best_validation_loss=0.07440451
+training_seconds=213.7 peak_gpu_memory_gb=0.055
+cuda_empty_cache_called=true

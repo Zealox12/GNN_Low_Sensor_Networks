@@ -1,0 +1,9 @@
+run=smoke variant=A weather_mode=oracle future weather (ERA5 actuals)
+device=cuda device_name=NVIDIA GeForce RTX 4050 Laptop GPU
+seed=42 torch=2.0.1+cu118 cuda=11.8 cudnn_deterministic=True cudnn_benchmark=False
+command="F:\Habib\Semester 7\Deep Learning\GNN_Low_Sensor_Networks\.venv\Scripts\python.exe" scripts/run_phase2.py --mode smoke --variant A --device cuda --seed 42 --epochs 1 --batch-size 32 --learning-rate 0.001 --patience 10
+hyperparameters={"batch_size": 32, "epochs_requested": 1, "grad_clip": 1.0, "huber_delta": 1.0, "learning_rate": 0.001, "patience": 10, "weather_loss_weight": 1.0, "weight_decay": 0.0001}
+epoch=001 train_huber=0.227281 val_huber=0.061354 lr=1.00e-03
+validation: model MAE=12.9689 RMSE=15.5168 valid=161835
+best_epoch=1 best_validation_loss=0.06135435
+training_seconds=39.6 peak_gpu_memory_gb=0.061

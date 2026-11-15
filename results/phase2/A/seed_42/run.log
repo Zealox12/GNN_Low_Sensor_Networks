@@ -1,0 +1,36 @@
+run=main variant=A weather_mode=oracle future weather (ERA5 actuals)
+device=cuda device_name=NVIDIA GeForce RTX 4050 Laptop GPU
+seed=42 torch=2.0.1+cu118 cuda=11.8 cudnn_deterministic=True cudnn_benchmark=False
+command="F:\Habib\Semester 7\Deep Learning\GNN_Low_Sensor_Networks\.venv\Scripts\python.exe" scripts/run_phase2.py --mode main --variant A --device cuda --seed 42 --epochs 60 --batch-size 32 --learning-rate 0.001 --patience 10
+hyperparameters={"batch_size": 32, "epochs_requested": 60, "grad_clip": 1.0, "huber_delta": 1.0, "learning_rate": 0.001, "patience": 10, "weather_loss_weight": 1.0, "weight_decay": 0.0001}
+epoch=001 train_huber=0.193297 val_huber=0.028541 lr=1.00e-03
+epoch=002 train_huber=0.160642 val_huber=0.021698 lr=1.00e-03
+epoch=003 train_huber=0.148944 val_huber=0.025628 lr=1.00e-03
+epoch=004 train_huber=0.140547 val_huber=0.024539 lr=1.00e-03
+epoch=005 train_huber=0.132586 val_huber=0.021042 lr=1.00e-03
+epoch=006 train_huber=0.125652 val_huber=0.020946 lr=1.00e-03
+epoch=007 train_huber=0.119812 val_huber=0.020954 lr=1.00e-03
+epoch=008 train_huber=0.113747 val_huber=0.022565 lr=1.00e-03
+epoch=009 train_huber=0.108848 val_huber=0.021774 lr=1.00e-03
+epoch=010 train_huber=0.104042 val_huber=0.021884 lr=5.00e-04
+epoch=011 train_huber=0.097853 val_huber=0.019647 lr=5.00e-04
+epoch=012 train_huber=0.095043 val_huber=0.019417 lr=5.00e-04
+epoch=013 train_huber=0.092929 val_huber=0.019620 lr=5.00e-04
+epoch=014 train_huber=0.091120 val_huber=0.019706 lr=5.00e-04
+epoch=015 train_huber=0.089316 val_huber=0.019788 lr=5.00e-04
+epoch=016 train_huber=0.088249 val_huber=0.020506 lr=2.50e-04
+epoch=017 train_huber=0.085149 val_huber=0.019344 lr=2.50e-04
+epoch=018 train_huber=0.083988 val_huber=0.020498 lr=2.50e-04
+epoch=019 train_huber=0.082990 val_huber=0.019772 lr=2.50e-04
+epoch=020 train_huber=0.082813 val_huber=0.019772 lr=2.50e-04
+epoch=021 train_huber=0.081554 val_huber=0.020454 lr=1.25e-04
+epoch=022 train_huber=0.080468 val_huber=0.020020 lr=1.25e-04
+epoch=023 train_huber=0.080011 val_huber=0.019876 lr=1.25e-04
+epoch=024 train_huber=0.079683 val_huber=0.019891 lr=1.25e-04
+epoch=025 train_huber=0.079205 val_huber=0.020049 lr=6.25e-05
+epoch=026 train_huber=0.078839 val_huber=0.020201 lr=6.25e-05
+epoch=027 train_huber=0.078451 val_huber=0.020095 lr=6.25e-05
+early_stop epoch=27 best_val_huber=0.019344
+validation: model MAE=5.9947 RMSE=9.0912 valid=161835
+best_epoch=17 best_validation_loss=0.01934448
+training_seconds=1028.8 peak_gpu_memory_gb=0.060
