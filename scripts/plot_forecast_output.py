@@ -21,15 +21,27 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Run one saved ST-GNN forecast and plot its station-level output."
     )
-    parser.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "data/processed/handoff_t0")
-    parser.add_argument("--split", choices=("train", "val", "test"), default="test")
+    from scripts.plot_data_utils import (
+        add_variant_data_arguments,
+        load_sample_times,
+        load_stations,
+        normalize_split,
+        resolve_data_dir,
+    )
+
+    add_variant_data_arguments(parser)
+    parser.add_argument("--split", choices=("train", "val", "validation", "test"), default="test")
     parser.add_argument("--sample-index", type=int, default=0)
     parser.add_argument("--checkpoint", type=Path, default=PROJECT_ROOT / "artifacts/checkpoints/wind_gated_stgnn.pt")
-    parser.add_argument("--scaler", type=Path, default=PROJECT_ROOT / "artifacts/scaler.json")
+    parser.add_argument("--scaler", type=Path)
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "docs/FORECAST_OUTPUT.png")
     parser.add_argument("--csv-output", type=Path, default=PROJECT_ROOT / "docs/FORECAST_OUTPUT_TABLE.csv")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     args = parser.parse_args()
+    args.data_dir = resolve_data_dir(args.variant, args.data_dir)
+    args.split = normalize_split(args.split)
+    if args.scaler is None:
+        args.scaler = args.data_dir / "metadata.json"
 
     from src.models.wind_gated_stgnn import WindGatedSTGNN
 
@@ -47,10 +59,8 @@ def main() -> None:
     if not 0 <= args.sample_index < x_all.shape[0]:
         raise IndexError(f"sample index {args.sample_index} is outside the {args.split} split")
 
-    with (args.data_dir / "meta" / "stations_selected.csv").open(encoding="utf-8", newline="") as file:
-        stations = list(csv.DictReader(file))
-    with (args.data_dir / "meta" / f"{args.split}_sample_times.csv").open(encoding="utf-8", newline="") as file:
-        sample_times = list(csv.DictReader(file))
+    stations = load_stations(args.data_dir)
+    sample_times = load_sample_times(args.data_dir, args.split)
     if len(stations) != 5:
         raise ValueError(f"expected 5 station records, found {len(stations)}")
 
@@ -70,7 +80,9 @@ def main() -> None:
         prediction_z = model(x, adjacency, future_meteo)[0].cpu().numpy()
 
     scaler = json.loads(args.scaler.read_text(encoding="utf-8"))
-    pm25_stats = scaler["pm25"]
+    pm25_stats = scaler.get("pm25", {})
+    if "transform" in pm25_stats:
+        pm25_stats = pm25_stats["transform"]
     variant, _, _ = load_target_transform(args.data_dir)
     prediction = inverse_transform(
         prediction_z,
@@ -218,7 +230,7 @@ def main() -> None:
 
     fig.text(
         0.06, 0.035,
-        "Model checkpoint: wind_gated_stgnn.pt  |  PM2.5 concentration, not AQI  |  Example from prepared test data",
+        f"Model checkpoint: {args.checkpoint.name}  |  PM2.5 concentration, not AQI  |  Example from prepared test data",
         fontsize=8.5, color=muted,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
