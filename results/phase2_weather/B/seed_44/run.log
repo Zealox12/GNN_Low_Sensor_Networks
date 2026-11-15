@@ -1,0 +1,31 @@
+run=main variant=B weather_mode=predicted future weather (weather LSTM)
+device=cuda device_name=NVIDIA GeForce RTX 4050 Laptop GPU
+seed=44 torch=2.0.1+cu118 cuda=11.8 cudnn_deterministic=True cudnn_benchmark=False
+command="F:\Habib\Semester 7\Deep Learning\GNN_Low_Sensor_Networks\.venv\Scripts\python.exe" scripts/run_phase2.py --mode main --variant B --device cuda --seed 44 --epochs 60 --batch-size 32 --learning-rate 0.001 --patience 10 --use-weather-lstm
+hyperparameters={"batch_size": 32, "epochs_requested": 60, "grad_clip": 1.0, "huber_delta": 1.0, "learning_rate": 0.001, "patience": 10, "weather_loss_weight": 1.0, "weight_decay": 0.0001}
+epoch=001 train_huber=0.966343 val_huber=0.452769 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=002 train_huber=0.647359 val_huber=0.240729 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=003 train_huber=0.313249 val_huber=0.189508 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=004 train_huber=0.277562 val_huber=0.191270 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=005 train_huber=0.263418 val_huber=0.209589 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=006 train_huber=0.252901 val_huber=0.161659 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=007 train_huber=0.243840 val_huber=0.137427 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=008 train_huber=0.234792 val_huber=0.169503 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=009 train_huber=0.228716 val_huber=0.144265 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=010 train_huber=0.220453 val_huber=0.132544 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=011 train_huber=0.212718 val_huber=0.126074 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=012 train_huber=0.207788 val_huber=0.141710 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=013 train_huber=0.201396 val_huber=0.139084 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=014 train_huber=0.197126 val_huber=0.139179 lr=1.00e-03 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=015 train_huber=0.191682 val_huber=0.139485 lr=5.00e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=016 train_huber=0.183515 val_huber=0.134586 lr=5.00e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=017 train_huber=0.180251 val_huber=0.137993 lr=5.00e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=018 train_huber=0.178171 val_huber=0.138045 lr=5.00e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=019 train_huber=0.175885 val_huber=0.141334 lr=2.50e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=020 train_huber=0.171025 val_huber=0.137689 lr=2.50e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+epoch=021 train_huber=0.169899 val_huber=0.142946 lr=2.50e-04 gpu_memory_allocated_gb=0.017 gpu_max_memory_allocated_gb=0.067
+early_stop epoch=21 best_val_huber=0.126074
+validation: model MAE=5.1410 RMSE=8.4119 valid=161835
+best_epoch=11 best_validation_loss=0.12607365
+training_seconds=385.6 peak_gpu_memory_gb=0.067
+cuda_empty_cache_called=true
