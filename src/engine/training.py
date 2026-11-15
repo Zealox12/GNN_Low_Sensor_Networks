@@ -174,7 +174,7 @@ def fit(
             "grad_clip": grad_clip,
             "huber_delta": huber_delta,
             "model_config": {
-                "in_features": 7,
+                "in_features": model.in_features,
                 "gat_hidden": 16,
                 "gat_out": 16,
                 "gat_heads": 2,

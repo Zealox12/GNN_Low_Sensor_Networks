@@ -31,13 +31,14 @@ class WindGatedSTGNN(nn.Module):
 		weather_loss_weight: float = 1.0,
 	) -> None:
 		super().__init__()
-		if in_features != 7:
-			raise ValueError(f"T0 data has 7 input features, got {in_features}")
+		if in_features not in {7, 11}:
+			raise ValueError(f"input features must be 7 or 11, got {in_features}")
 		if meteo_dim != 2:
 			raise ValueError(f"future weather has 2 features, got {meteo_dim}")
 		if prediction_horizon != 24:
 			raise ValueError(f"the handoff target horizon is 24, got {prediction_horizon}")
 
+		self.in_features = in_features
 		self.use_graph = use_graph
 		self.use_weather_lstm = use_weather_lstm
 		if not math.isfinite(weather_loss_weight) or weather_loss_weight < 0:
@@ -81,9 +82,11 @@ class WindGatedSTGNN(nn.Module):
 		return_attention: bool = False,
 		return_weather_prediction: bool = False,
 	) -> torch.Tensor | tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]] | tuple[torch.Tensor, torch.Tensor]:
-		assert x_history.ndim == 4, f"expected X=(B,24,N,7), got {tuple(x_history.shape)}"
+		assert x_history.ndim == 4, (
+			f"expected X=(B,24,N,{self.in_features}), got {tuple(x_history.shape)}"
+		)
 		batch_size, input_steps, num_nodes, features = x_history.shape
-		assert input_steps == 24 and features == 7, x_history.shape
+		assert input_steps == 24 and features == self.in_features, x_history.shape
 		assert adjacency.shape == (batch_size, 24, num_nodes, num_nodes), adjacency.shape
 		if future_meteo is not None:
 			assert future_meteo.shape == (batch_size, 24, num_nodes, 2), future_meteo.shape

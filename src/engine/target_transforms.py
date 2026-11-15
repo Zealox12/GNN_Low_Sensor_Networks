@@ -8,6 +8,8 @@ VARIANT_NAMES = {
     "data_A_baseline": "A",
     "data_B_log_transform": "B",
     "data_C_clipped_log_transform": "C",
+    "data_D_zero_filled_masked": "D",
+    "data_F_diurnal_wind_uv": "F",
 }
 
 
@@ -18,7 +20,7 @@ def inverse_transform(
     std: float,
 ) -> np.ndarray:
     """Convert standardized PM2.5 predictions to original units (ug/m3)."""
-    if variant not in {"A", "B", "C"}:
+    if variant not in {"A", "B", "C", "D", "F"}:
         raise ValueError(f"Unknown data variant: {variant!r}")
     if not np.isfinite(mean) or not np.isfinite(std) or std <= 0:
         raise ValueError(f"Invalid PM2.5 normalization statistics: mean={mean}, std={std}")
@@ -26,6 +28,8 @@ def inverse_transform(
     transformed = np.asarray(values) * std + mean
     if variant == "A":
         return transformed
+    if variant in {"D", "F"}:
+        return np.expm1(transformed)
     return np.maximum(np.expm1(transformed), 0)
 
 
@@ -38,11 +42,13 @@ def load_target_transform(data_dir: str | Path) -> tuple[str, float, float]:
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
 
     variant = metadata.get("variant") or VARIANT_NAMES.get(data_path.name)
-    if variant not in {"A", "B", "C"}:
-        raise ValueError(f"Could not identify A/B/C variant for {data_path}")
+    if variant not in {"A", "B", "C", "D", "F"}:
+        raise ValueError(f"Could not identify supported variant for {data_path}")
 
     if "pm25" in metadata:
         pm25_stats = metadata["pm25"]["transform"]
+    elif "pm25_transform" in metadata:
+        pm25_stats = metadata["pm25_transform"]
     else:
         pm25_stats = metadata["zscore_stats_train_only"]["pm25"]
     mean, std = float(pm25_stats["mean"]), float(pm25_stats["std"])

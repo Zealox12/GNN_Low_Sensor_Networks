@@ -78,6 +78,10 @@ class Phase2MetricTests(unittest.TestCase):
 
     def test_ablation_config_changes_only_requested_components(self) -> None:
         config = model_config(False, "no_graph")
+        self.assertEqual(model_config(False)["in_features"], 7)
+        self.assertEqual(
+            model_config(False, input_channels=11)["in_features"], 11
+        )
         self.assertFalse(config["use_graph"])
         self.assertTrue(config["use_attention"])
         self.assertTrue(config["use_future_meteo"])

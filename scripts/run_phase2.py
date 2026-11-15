@@ -95,9 +95,13 @@ def run_label(use_weather_lstm: bool) -> str:
     )
 
 
-def model_config(use_weather_lstm: bool, ablation: str = "none") -> dict[str, Any]:
+def model_config(
+    use_weather_lstm: bool,
+    ablation: str = "none",
+    input_channels: int = F,
+) -> dict[str, Any]:
     config = {
-        "in_features": F,
+        "in_features": input_channels,
         "gat_hidden": GAT_HIDDEN,
         "gat_out": GAT_OUT,
         "gat_heads": GAT_HEADS,
@@ -887,6 +891,13 @@ def write_summary() -> None:
 
 
 def run(args: argparse.Namespace) -> None:
+    if args.variant in {"D", "F"}:
+        if getattr(args, "output_root", None) is not None:
+            raise ValueError("D/F outputs must use the fixed results/phase3 root")
+        from src.engine.phase3_pipeline import run_phase3
+
+        run_phase3(args)
+        return
     if args.device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA was requested but is unavailable; no CPU fallback will be used.")
     variant_data_dir = args.data_dir or VARIANT_DATA_DIRS[args.variant]
@@ -897,7 +908,14 @@ def run(args: argparse.Namespace) -> None:
         )
 
     result_root = "phase2_weather" if getattr(args, "use_weather_lstm", False) else "phase2"
-    base_dir = PROJECT_ROOT / "results" / result_root / args.variant
+    alternate_output_root = getattr(args, "output_root", None)
+    if alternate_output_root is None:
+        base_dir = PROJECT_ROOT / "results" / result_root / args.variant
+    else:
+        output_root = Path(alternate_output_root)
+        if not output_root.is_absolute():
+            output_root = PROJECT_ROOT / output_root
+        base_dir = output_root / args.variant
     if args.mode == "smoke":
         smoke_name = args.device
         if getattr(args, "smoke_tag", None):
@@ -1122,7 +1140,8 @@ def run(args: argparse.Namespace) -> None:
                 }
             )
             write_run_config(output_dir, config)
-            append_decision_log(config, all_metrics)
+            if alternate_output_root is None:
+                append_decision_log(config, all_metrics)
             print(
                 f"best_epoch={config['best_epoch']} "
                 f"best_validation_loss={config['best_validation_loss']:.8f}"
@@ -1152,7 +1171,7 @@ def run(args: argparse.Namespace) -> None:
                 torch.cuda.empty_cache()
                 print("cuda_empty_cache_called=true")
             sys.stdout = original_stdout
-    if args.mode in {"main", "ablation"}:
+    if args.mode in {"main", "ablation"} and alternate_output_root is None:
         write_summary()
 
 
@@ -1161,8 +1180,13 @@ def main() -> None:
         description="Run one CUDA-compatible Phase 2 forecast experiment."
     )
     parser.add_argument("--mode", choices=("smoke", "main", "ablation"), default="main")
-    parser.add_argument("--variant", choices=("A", "B", "C"), required=True)
+    parser.add_argument("--variant", choices=("A", "B", "C", "D", "F"), required=True)
     parser.add_argument("--data-dir", type=Path)
+    parser.add_argument(
+        "--output-root",
+        type=Path,
+        help="optional isolated output root; bypasses Phase 2 summary and decision-log writes",
+    )
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--epochs", type=int)
@@ -1186,8 +1210,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.epochs is None:
         args.epochs = 1 if args.mode == "smoke" else DEFAULT_EPOCHS
-    if args.mode == "smoke" and args.variant != "A":
-        parser.error("The required GPU smoke test must use variant A.")
+    if args.mode == "smoke" and args.variant not in {"A", "D", "F"}:
+        parser.error("Smoke mode is supported for variant A or the Phase 3 D/F datasets.")
     if args.mode == "ablation" and args.ablation == "none":
         parser.error("An ablation mode requires --ablation.")
     if args.mode != "ablation" and args.ablation != "none":
