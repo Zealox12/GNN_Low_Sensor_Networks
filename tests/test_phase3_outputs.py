@@ -4,7 +4,13 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
+from scripts.aggregate_phase3 import (
+    KEY_COLUMNS,
+    rescore_frame_on_common_mask,
+    valid_prediction_keys,
+)
 from src.engine.phase3_pipeline import (
     LOSS_CURVE_COLUMNS,
     METRIC_COLUMNS,
@@ -97,6 +103,70 @@ class Phase3OutputTests(unittest.TestCase):
             )
             self.assertIn("month", {row["scope"] for row in rows})
             self.assertFalse(any("test" in path.name.lower() for path in output_dir.iterdir()))
+
+
+class CommonMaskRescoringTests(unittest.TestCase):
+    def test_rescores_only_common_valid_keys_and_checks_dropped_count(self) -> None:
+        index = pd.MultiIndex.from_tuples(
+            [
+                ("2026-05-01T00:00:00Z", "S1", 1),
+                ("2026-05-01T01:00:00Z", "S1", 1),
+                ("2026-05-01T02:00:00Z", "S1", 1),
+            ],
+            names=KEY_COLUMNS,
+        )
+        frame = pd.DataFrame(
+            {
+                "target_ug_m3": [10.0, 20.0, 30.0],
+                "prediction_ug_m3": [11.0, 21.0, 31.0],
+                "target_valid": [1, 1, 1],
+            },
+            index=index,
+        )
+        common_keys = index[:2]
+        reference_targets = frame.loc[common_keys, "target_ug_m3"]
+
+        rescored, dropped = rescore_frame_on_common_mask(
+            frame,
+            common_keys,
+            reference_targets,
+            variant="A",
+            seed=42,
+            expected_cells=2,
+            expected_dropped_keys=1,
+        )
+
+        self.assertEqual(len(valid_prediction_keys(rescored)), 2)
+        self.assertEqual(rescored.index.tolist(), common_keys.tolist())
+        self.assertEqual(dropped, 1)
+
+    def test_rejects_unexpected_number_of_dropped_keys(self) -> None:
+        index = pd.MultiIndex.from_tuples(
+            [
+                ("2026-05-01T00:00:00Z", "S1", 1),
+                ("2026-05-01T01:00:00Z", "S1", 1),
+            ],
+            names=KEY_COLUMNS,
+        )
+        frame = pd.DataFrame(
+            {
+                "target_ug_m3": [10.0, 20.0],
+                "prediction_ug_m3": [11.0, 21.0],
+                "target_valid": [1, 1],
+            },
+            index=index,
+        )
+
+        with self.assertRaisesRegex(ValueError, "dropped 1 keys; expected 0"):
+            rescore_frame_on_common_mask(
+                frame,
+                index[:1],
+                frame.loc[index[:1], "target_ug_m3"],
+                variant="A",
+                seed=42,
+                expected_cells=1,
+                expected_dropped_keys=0,
+            )
 
 
 if __name__ == "__main__":

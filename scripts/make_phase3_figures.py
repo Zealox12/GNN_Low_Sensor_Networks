@@ -12,6 +12,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.make_validation_phase2_figures import COLORS as PHASE2_COLORS
+from scripts.aggregate_phase3 import (
+    COMMON_MASK_CELL_COUNT,
+    iter_common_mask_runs,
+)
 from src.engine.metrics_extra import metric_values, spatial_r2_rows, spatial_r2_summary
 
 PHASE2_ROOT = PROJECT_ROOT / "results" / "phase2"
@@ -19,9 +23,9 @@ PHASE3_ROOT = PROJECT_ROOT / "results" / "phase3"
 FIGURE_DIR = PHASE3_ROOT / "figures"
 VARIANTS = ("A", "B", "C", "D", "F")
 SEEDS = (42, 43, 44)
-EXPECTED_CELLS = 161_835
-EXPECTED_YESTERDAY_CELLS = 158_683
-EXPECTED_PERSISTENCE_CELLS = 159_173
+EXPECTED_CELLS = COMMON_MASK_CELL_COUNT
+EXPECTED_YESTERDAY_CELLS = 155_347
+EXPECTED_PERSISTENCE_CELLS = 156_113
 SAVED_METRIC_ATOL = 1e-5
 KEY_COLUMNS = ("timestamp_utc", "station_id", "horizon_step")
 MODEL_COLORS = {
@@ -243,143 +247,145 @@ def load_and_score() -> tuple[
     baseline_values: dict[str, np.ndarray] | None = None
     baseline_masks: dict[str, np.ndarray] | None = None
 
-    for variant in VARIANTS:
-        for seed in SEEDS:
-            frame = load_prediction_frame(variant, seed)
-            if canonical_index is None:
-                canonical_index = frame.index
-                canonical_target = frame["target_ug_m3"].to_numpy(dtype=np.float64)
-                canonical_valid = frame["target_valid"].to_numpy(dtype=bool)
-                if int(canonical_valid.sum()) != EXPECTED_CELLS:
-                    raise ValueError(
-                        f"Expected {EXPECTED_CELLS} validation cells, "
-                        f"found {int(canonical_valid.sum())}"
-                    )
-            elif not frame.index.equals(canonical_index):
-                raise ValueError(f"Validation keys differ for {variant} seed {seed}")
+    for variant, seed, original_frame, frame, _dropped_keys in iter_common_mask_runs():
+        original_target = original_frame["target_ug_m3"].to_numpy(
+            dtype=np.float64
+        )
+        original_valid = original_frame["target_valid"].to_numpy(dtype=bool)
+        original_prediction = original_frame["prediction_ug_m3"].to_numpy(
+            dtype=np.float64
+        )
+        original_overall = scores_for_prediction(
+            original_target, original_prediction, original_valid
+        )
+        original_extended = compute_extended_metrics(
+            original_frame,
+            original_target,
+            original_prediction,
+            original_valid,
+        )
+        run_log = load_run_log(variant, seed) if variant in ("D", "F") else None
+        verify_saved_metrics(
+            phase2_extra,
+            variant,
+            seed,
+            original_overall,
+            original_extended,
+            run_log,
+        )
 
-            target_in_run = frame["target_ug_m3"].to_numpy(dtype=np.float64)
-            valid_in_run = frame["target_valid"].to_numpy(dtype=bool)
-            if not np.array_equal(valid_in_run, canonical_valid):
-                raise ValueError(f"Validation mask differs for {variant} seed {seed}")
-            valid_target_cells = canonical_valid & np.isfinite(canonical_target)
-            if not np.allclose(
-                target_in_run[valid_target_cells],
-                canonical_target[valid_target_cells],
-                rtol=0.0,
-                atol=1e-4,
-            ):
-                raise ValueError(f"Validation target values differ for {variant} seed {seed}")
-
-            prediction = frame["prediction_ug_m3"].to_numpy(dtype=np.float64)
-            overall = scores_for_prediction(canonical_target, prediction, canonical_valid)
-            if int(overall["n"]) != EXPECTED_CELLS:
-                raise ValueError(f"Unexpected model metric count for {variant} seed {seed}")
-            extended = compute_extended_metrics(
-                frame, canonical_target, prediction, canonical_valid
+        canonical_index = frame.index
+        target = frame["target_ug_m3"].to_numpy(dtype=np.float64)
+        canonical_target = target
+        canonical_valid = frame["target_valid"].to_numpy(dtype=bool)
+        if int(canonical_valid.sum()) != EXPECTED_CELLS:
+            raise ValueError(
+                f"Expected {EXPECTED_CELLS} common-mask cells, "
+                f"found {int(canonical_valid.sum())}"
             )
-            run_log = load_run_log(variant, seed) if variant in ("D", "F") else None
-            verify_saved_metrics(
-                phase2_extra, variant, seed, overall, extended, run_log
-            )
+        prediction = frame["prediction_ug_m3"].to_numpy(dtype=np.float64)
+        overall = scores_for_prediction(target, prediction, canonical_valid)
+        extended = compute_extended_metrics(
+            frame, target, prediction, canonical_valid
+        )
 
-            horizon_scores: dict[str, list[dict[str, float | int]]] = {
-                metric: [] for metric in ("mae", "r2")
+        horizon_scores: dict[str, list[dict[str, float | int]]] = {
+            metric: [] for metric in ("mae", "r2")
+        }
+        horizon_steps = frame.index.get_level_values("horizon_step").to_numpy(
+            dtype=np.int64
+        )
+        for step in range(1, 25):
+            selected = horizon_steps == step
+            result = metric_values(
+                target[selected],
+                prediction[selected],
+                canonical_valid[selected],
+            )
+            for metric in horizon_scores:
+                horizon_scores[metric].append(result)
+        scores[variant][seed] = {
+            "overall": overall,
+            "extended": extended,
+            "horizon": horizon_scores,
+        }
+
+        if variant in ("D", "F"):
+            current_baselines = {
+                "same_hour_yesterday": frame[
+                    "same_hour_yesterday_ug_m3"
+                ].to_numpy(dtype=np.float64),
+                "last_observed_persistence": frame[
+                    "last_observed_persistence_ug_m3"
+                ].to_numpy(dtype=np.float64),
             }
-            horizon_steps = frame.index.get_level_values("horizon_step").to_numpy(
-                dtype=np.int64
-            )
-            for step in range(1, 25):
-                selected = horizon_steps == step
-                result = metric_values(
-                    canonical_target[selected],
-                    prediction[selected],
-                    canonical_valid[selected],
-                )
-                for metric in horizon_scores:
-                    horizon_scores[metric].append(result)
-            scores[variant][seed] = {
-                "overall": overall,
-                "extended": extended,
-                "horizon": horizon_scores,
+            current_masks = {
+                "same_hour_yesterday": frame["yesterday_observed"].to_numpy(
+                    dtype=bool
+                ),
+                "last_observed_persistence": frame[
+                    "persistence_available"
+                ].to_numpy(dtype=bool),
             }
-
-            if variant in ("D", "F"):
-                current_baselines = {
-                    "same_hour_yesterday": frame[
-                        "same_hour_yesterday_ug_m3"
-                    ].to_numpy(dtype=np.float64),
-                    "last_observed_persistence": frame[
-                        "last_observed_persistence_ug_m3"
-                    ].to_numpy(dtype=np.float64),
-                }
-                current_masks = {
-                    "same_hour_yesterday": frame["yesterday_observed"].to_numpy(
-                        dtype=bool
-                    ),
-                    "last_observed_persistence": frame[
-                        "persistence_available"
-                    ].to_numpy(dtype=bool),
-                }
-                if baseline_values is None:
-                    baseline_values = current_baselines
-                    baseline_masks = current_masks
-                else:
-                    for method in current_baselines:
-                        if not np.array_equal(
-                            current_masks[method], baseline_masks[method]
-                        ) or not np.array_equal(
-                            current_baselines[method],
-                            baseline_values[method],
-                            equal_nan=True,
-                        ):
-                            raise ValueError(
-                                f"{method} values differ across D/F validation runs"
-                            )
-
-                saved_baselines = run_log["validation_metrics"]["baselines"]
-                for method, expected_count in (
-                    ("same_hour_yesterday", EXPECTED_YESTERDAY_CELLS),
-                    ("last_observed_persistence", EXPECTED_PERSISTENCE_CELLS),
-                ):
-                    paired = (
-                        canonical_valid
-                        & current_masks[method]
-                        & np.isfinite(canonical_target)
-                        & np.isfinite(current_baselines[method])
-                    )
-                    baseline_metric = metric_values(
-                        canonical_target, current_baselines[method], paired
-                    )
-                    if int(baseline_metric["n"]) != expected_count:
+            if baseline_values is None:
+                baseline_values = current_baselines
+                baseline_masks = current_masks
+            else:
+                for method in current_baselines:
+                    if not np.array_equal(
+                        current_masks[method], baseline_masks[method]
+                    ) or not np.array_equal(
+                        current_baselines[method],
+                        baseline_values[method],
+                        equal_nan=True,
+                    ):
                         raise ValueError(
-                            f"{method} expected {expected_count} cells, "
-                            f"found {baseline_metric['n']}"
+                            f"{method} values differ across D/F validation runs"
                         )
-                    saved = saved_baselines[method]
-                    for key in ("mae", "rmse", "r2", "nmae"):
-                        if not np.isclose(
-                            float(baseline_metric[key]),
-                            float(saved[key]),
-                            rtol=0.0,
-                            atol=SAVED_METRIC_ATOL,
-                        ):
-                            raise ValueError(
-                                f"Saved {method} {key} disagrees with validation CSV"
-                            )
 
-            if seed == 42:
-                columns = ["prediction_ug_m3", "target_valid"]
-                if variant in ("D", "F"):
-                    columns.extend(
-                        (
-                            "same_hour_yesterday_ug_m3",
-                            "yesterday_observed",
-                            "last_observed_persistence_ug_m3",
-                            "persistence_available",
-                        )
+            saved_baselines = run_log["validation_metrics"]["baselines"]
+            for method, expected_count in (
+                ("same_hour_yesterday", EXPECTED_YESTERDAY_CELLS),
+                ("last_observed_persistence", EXPECTED_PERSISTENCE_CELLS),
+            ):
+                paired = (
+                    canonical_valid
+                    & current_masks[method]
+                    & np.isfinite(canonical_target)
+                    & np.isfinite(current_baselines[method])
+                )
+                baseline_metric = metric_values(
+                    canonical_target, current_baselines[method], paired
+                )
+                if int(baseline_metric["n"]) != expected_count:
+                    raise ValueError(
+                        f"{method} expected {expected_count} cells, "
+                        f"found {baseline_metric['n']}"
                     )
-                seed42_frames[variant] = frame[columns].copy()
+                saved = saved_baselines[method]
+                for key in ("mae", "rmse", "r2", "nmae"):
+                    if not np.isclose(
+                        float(baseline_metric[key]),
+                        float(saved[key]),
+                        rtol=0.0,
+                        atol=SAVED_METRIC_ATOL,
+                    ):
+                        raise ValueError(
+                            f"Saved {method} {key} disagrees with validation CSV"
+                        )
+
+        if seed == 42:
+            columns = ["prediction_ug_m3", "target_valid"]
+            if variant in ("D", "F"):
+                columns.extend(
+                    (
+                        "same_hour_yesterday_ug_m3",
+                        "yesterday_observed",
+                        "last_observed_persistence_ug_m3",
+                        "persistence_available",
+                    )
+                )
+            seed42_frames[variant] = frame[columns].copy()
 
     if canonical_index is None or canonical_target is None or baseline_values is None:
         raise RuntimeError("Validation prediction inputs were incomplete")
@@ -462,8 +468,8 @@ def plot_overall(
             axis.axhline(0, color="black", linewidth=0.8)
     fig.suptitle(
         "Validation metrics — model bars are mean ± sample SD across seeds 42–44\n"
-        "Models: n=161,835; same-hour yesterday: n=158,683; "
-        "last-observed persistence: n=159,173"
+        "Models: n=159,075; same-hour yesterday: n=155,347; "
+        "last-observed persistence: n=156,113"
     )
     fig.tight_layout()
     fig.savefig(
@@ -620,7 +626,7 @@ def plot_horizon1(
             color=BASELINE_COLORS["same_hour_yesterday"],
             linestyle="--",
             linewidth=0.8,
-            label="Same-hour yesterday (total n=158,683)",
+            label="Same-hour yesterday (total n=155,347)",
         )
         axis.plot(
             baseline["timestamp_utc"],
@@ -630,7 +636,7 @@ def plot_horizon1(
             color=BASELINE_COLORS["last_observed_persistence"],
             linestyle=":",
             linewidth=0.9,
-            label="Last-observed persistence (total n=159,173)",
+            label="Last-observed persistence (total n=156,113)",
         )
         axis.set_ylabel(f"{station}\nµg/m³")
         axis.grid(alpha=0.2)
@@ -662,42 +668,30 @@ def plot_loss_curves() -> None:
             curve = pd.read_csv(curve_path)
             config = json.loads(config_path.read_text(encoding="utf-8"))
             best_epoch = int(config["best_epoch"])
-            axis.plot(curve["epoch"], curve["train_loss"], label="Train")
-            axis.plot(curve["epoch"], curve["val_loss"], label="Validation")
-            axis.axvline(
-                best_epoch,
-                color="black",
-                linestyle=":",
-                label=f"Best epoch {best_epoch}",
-            )
-            axis.legend(fontsize=8)
         else:
+            run_dir = PHASE3_ROOT / variant / "seed_42"
+            curve_path = run_dir / "loss_curves.csv"
+            if not curve_path.is_file():
+                raise FileNotFoundError(f"Missing loss history: {curve_path}")
+            curve = pd.read_csv(curve_path)
             log = load_run_log(variant, 42)
             best_epoch = int(log["best_epoch"])
-            axis.set_xlim(0, 60)
-            axis.axvline(
-                best_epoch,
-                color="black",
-                linestyle=":",
-                label=f"Best epoch {best_epoch}",
-            )
-            axis.text(
-                0.5,
-                0.55,
-                "Per-epoch loss history\nnot saved",
-                transform=axis.transAxes,
-                ha="center",
-                va="center",
-                fontsize=9,
-            )
-            axis.legend(fontsize=8)
+        print(f"loss_curve variant={variant} source={curve_path}")
+        axis.plot(curve["epoch"], curve["train_loss"], label="Train")
+        axis.plot(curve["epoch"], curve["val_loss"], label="Validation")
+        axis.axvline(
+            best_epoch,
+            color="black",
+            linestyle=":",
+            label=f"Best epoch {best_epoch}",
+        )
+        axis.legend(fontsize=8)
         axis.set_title(f"Variant {variant}")
         axis.set_xlabel("Epoch")
         axis.set_ylabel("Masked loss (standardized target space)")
         axis.grid(alpha=0.25)
     fig.suptitle(
-        "Main-run loss histories, seed 42 — D/F best epochs are marked, "
-        "but their per-epoch loss curves were not saved"
+        "Main-run train/validation loss histories, seed 42"
     )
     fig.tight_layout()
     fig.savefig(
@@ -756,7 +750,7 @@ def plot_extended_metrics(
             axis.axhline(0, color="black", linewidth=0.8)
     fig.suptitle(
         "Validation spatial/temporal metrics and nMAE — mean ± sample SD "
-        "across seeds 42–44; every model uses 161,835 valid cells"
+        "across seeds 42–44; every model uses 159,075 valid cells"
     )
     fig.tight_layout()
     fig.savefig(
@@ -778,30 +772,31 @@ are 42, 43, and 44; model error bars show the mean and sample standard
 deviation (`ddof=1`) across those three seeds unless noted.
 
 The compared variants are A, B, C, D, and F. Dataset E has no supplied run
-outputs in the requested source folders and is not included. The script checks
-that each variant/seed has the same validation prediction keys, target mask,
-and 161,835 valid target cells. Targets are aligned to the A seed-42
-validation rows; stored targets must agree within 1e-4 µg/m³.
+outputs in the requested source folders and is not included. The script uses
+the valid (timestamp, station, horizon) keys from D seed 42 as the common
+mask, verifies identical masks across D/F and across each variant's seeds,
+and verifies targets agree within 1e-4 µg/m³ on common keys.
 
 Input differences matter when interpreting comparisons: A/B/C use
 forward-filled inputs; D/F use zero-fill plus a mask; F also includes extra
-time features. All five variants are scored on the same 161,835 validation
-cells.
+time features. A/B/C were rescored on the D/F mask (159,075 cells; frozen
+A/B/C numbers on 161,835 cells are in `results/phase2`). All five variants
+are scored on the same 159,075 validation cells.
 
 Same-hour-yesterday is evaluated only on its `yesterday_observed` paired
-subset (158,683 cells). Last-observed persistence is evaluated only on its
-`persistence_available` paired subset (159,173 cells). The figure generator
+subset (155,347 cells). Last-observed persistence is evaluated only on its
+`persistence_available` paired subset (156,113 cells). The figure generator
 validates those counts and the saved baseline metrics. Overall baseline scores
 and horizon curves use each baseline's own paired subset; horizon-level counts
 vary by forecast step. Time-series traces are masked independently for each
-baseline. Model scores use all 161,835 valid cells.
+baseline. Model scores use all 159,075 common-mask cells.
 
 | File | Contents | Source data |
 |---|---|---|
 | `validation_overall_metrics_a_b_c_d_f.png` | MAE, RMSE, and R²; model mean ± sample SD plus both baselines, with cell counts in the figure caption | A/B/C/D/F `validation_predictions.csv`, seeds 42–44; baseline columns from D/F validation CSVs |
 | `validation_horizon_metrics_a_b_c_d_f.png` | MAE and R² by forecast horizon; model seed mean ± sample SD plus both subset-specific baseline curves | A/B/C/D/F `validation_predictions.csv`, seeds 42–44 |
 | `validation_horizon1_timeseries_a_b_c_d_f.png` | Horizon-1 validation actuals, all five seed-42 models, and the two individually masked baseline traces at each station | A/B/C/D/F `validation_predictions.csv`, seed 42 |
-| `validation_loss_curves_seed42_a_b_c_d_f.png` | Train/validation loss and best epoch for A/B/C; D/F best-epoch markers with explicit missing-history annotations | A/B/C `loss_curves.csv` and `config.json`; D/F `run_log.json` |
+| `validation_loss_curves_seed42_a_b_c_d_f.png` | Train/validation loss and best epoch for all five variants | A/B/C `results/phase2/<variant>/seed_42/loss_curves.csv` and `config.json`; D/F `results/phase3/<variant>/seed_42/loss_curves.csv` and `run_log.json` |
 | `validation_spatial_temporal_nmae_a_b_c_d_f.png` | Spatial R² median (minimum three stations), temporal station-median R², and nMAE; mean ± sample SD | A/B/C `validation_predictions.csv` (checked against `extra_metrics.csv`); D/F validation CSVs (checked against `run_log.json`) |
 
 ## Skipped figure
@@ -810,12 +805,6 @@ The train-versus-validation generalization-gap plot was not generated. D/F
 `run_log.json` contains training window counts but no train metrics, and their
 run folders contain no saved train-metric table. No train-split inference was
 performed to create one.
-
-## Missing loss histories
-
-D/F seed-42 run folders do not contain `loss_curves.csv`; their run logs do
-contain `best_epoch`. The loss figure marks those epochs and labels the missing
-per-epoch curves rather than inventing or reconstructing values.
 
 The metrics were recomputed from saved prediction CSVs using the repository's
 `metrics_extra` definitions and checked against the saved Phase 2 extra-metric

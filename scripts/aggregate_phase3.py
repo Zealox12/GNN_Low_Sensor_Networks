@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from src.engine.metrics_extra import (
 )
 
 SEEDS = (42, 43, 44)
+VARIANTS = ("A", "B", "C", "D", "F")
 METRIC_NAMES = (
     "mae",
     "rmse",
@@ -29,6 +31,9 @@ METRIC_NAMES = (
     "temporal_r2_station_median",
     "nmae",
 )
+KEY_COLUMNS = ("timestamp_utc", "station_id", "horizon_step")
+COMMON_MASK_CELL_COUNT = 159_075
+ABC_DROPPED_KEY_COUNT = 2_760
 
 
 def _read_predictions(path: Path) -> pd.DataFrame:
@@ -46,6 +51,160 @@ def _read_predictions(path: Path) -> pd.DataFrame:
     if not required.issubset(frame.columns):
         raise ValueError(f"{path} is missing {sorted(required - set(frame.columns))}")
     return frame
+
+
+def _read_indexed_predictions(path: Path, variant: str) -> pd.DataFrame:
+    frame = _read_predictions(path)
+    if "variant" not in frame or set(frame["variant"].astype(str)) != {variant}:
+        raise ValueError(f"{path} does not contain only variant {variant}")
+    frame["timestamp_utc"] = frame["timestamp_utc"].astype(str)
+    frame["station_id"] = frame["station_id"].astype(str)
+    frame["horizon_step"] = pd.to_numeric(
+        frame["horizon_step"], errors="raise"
+    ).astype(np.int64)
+    frame = frame.set_index(list(KEY_COLUMNS)).sort_index()
+    if not frame.index.is_unique:
+        raise ValueError(f"Duplicate validation prediction keys in {path}")
+    return frame
+
+
+def valid_prediction_keys(frame: pd.DataFrame) -> pd.MultiIndex:
+    target = pd.to_numeric(frame["target_ug_m3"], errors="coerce").to_numpy(
+        dtype=np.float64
+    )
+    target_valid = (
+        pd.to_numeric(frame["target_valid"], errors="coerce").to_numpy() == 1
+    )
+    return frame.index[target_valid & np.isfinite(target)]
+
+
+def rescore_frame_on_common_mask(
+    frame: pd.DataFrame,
+    common_keys: pd.MultiIndex,
+    reference_targets: pd.Series,
+    *,
+    variant: str,
+    seed: int,
+    expected_cells: int = COMMON_MASK_CELL_COUNT,
+    expected_dropped_keys: int | None = None,
+) -> tuple[pd.DataFrame, int]:
+    valid_keys = valid_prediction_keys(frame)
+    missing_keys = common_keys.difference(valid_keys)
+    if len(missing_keys):
+        raise ValueError(
+            f"{variant} seed {seed} is missing {len(missing_keys)} common-mask keys"
+        )
+    dropped_keys = len(valid_keys.difference(common_keys))
+    if len(common_keys) != expected_cells:
+        raise ValueError(
+            f"Common mask has {len(common_keys)} keys; expected {expected_cells}"
+        )
+    if (
+        expected_dropped_keys is not None
+        and dropped_keys != expected_dropped_keys
+    ):
+        raise ValueError(
+            f"{variant} seed {seed} dropped {dropped_keys} keys; "
+            f"expected {expected_dropped_keys}"
+        )
+
+    rescored = frame.loc[common_keys].copy()
+    rescored_valid = valid_prediction_keys(rescored)
+    if not rescored.index.equals(rescored_valid):
+        raise ValueError(f"{variant} seed {seed} is not valid on every common key")
+    target = pd.to_numeric(
+        rescored["target_ug_m3"], errors="coerce"
+    ).astype(np.float64)
+    reference = pd.to_numeric(
+        reference_targets.reindex(common_keys), errors="coerce"
+    ).astype(np.float64)
+    if not np.allclose(
+        target.to_numpy(),
+        reference.to_numpy(),
+        rtol=0.0,
+        atol=1e-4,
+    ):
+        raise ValueError(
+            f"{variant} seed {seed} target values differ on the common mask"
+        )
+    return rescored, dropped_keys
+
+
+def iter_common_mask_runs(
+    *,
+    verbose: bool = True,
+) -> Iterator[tuple[str, int, pd.DataFrame, pd.DataFrame, int]]:
+    """Yield original and common-mask validation frames, enforcing mask parity."""
+    roots = {
+        "A": PROJECT_ROOT / "results" / "phase2",
+        "B": PROJECT_ROOT / "results" / "phase2",
+        "C": PROJECT_ROOT / "results" / "phase2",
+        "D": PROJECT_ROOT / "results" / "phase3",
+        "F": PROJECT_ROOT / "results" / "phase3",
+    }
+    reference_path = roots["D"] / "D" / "seed_42" / "validation_predictions.csv"
+    reference_frame = _read_indexed_predictions(reference_path, "D")
+    common_keys = valid_prediction_keys(reference_frame)
+    if len(common_keys) != COMMON_MASK_CELL_COUNT:
+        raise ValueError(
+            f"D seed 42 has {len(common_keys)} valid keys; "
+            f"expected {COMMON_MASK_CELL_COUNT}"
+        )
+    reference_targets = pd.to_numeric(
+        reference_frame.loc[common_keys, "target_ug_m3"], errors="coerce"
+    ).astype(np.float64)
+    reference_mask = common_keys
+    variant_masks: dict[str, pd.MultiIndex] = {}
+
+    for variant in VARIANTS:
+        for seed in SEEDS:
+            path = roots[variant] / variant / f"seed_{seed}" / "validation_predictions.csv"
+            if not path.is_file():
+                raise FileNotFoundError(f"Missing validation predictions: {path}")
+            frame = (
+                reference_frame
+                if variant == "D" and seed == 42
+                else _read_indexed_predictions(path, variant)
+            )
+            if not frame.index.equals(reference_frame.index):
+                raise ValueError(
+                    f"Validation prediction keys differ for {variant} seed {seed}"
+                )
+            valid_keys = valid_prediction_keys(frame)
+            if variant not in variant_masks:
+                variant_masks[variant] = valid_keys
+            elif not valid_keys.equals(variant_masks[variant]):
+                raise ValueError(
+                    f"Validation masks differ between {variant} seeds"
+                )
+            if variant in ("D", "F") and not valid_keys.equals(reference_mask):
+                raise ValueError(
+                    f"D/F validation mask differs for {variant} seed {seed}"
+                )
+
+            expected_dropped = (
+                ABC_DROPPED_KEY_COUNT if variant in ("A", "B", "C") else 0
+            )
+            rescored, dropped_keys = rescore_frame_on_common_mask(
+                frame,
+                common_keys,
+                reference_targets,
+                variant=variant,
+                seed=seed,
+                expected_dropped_keys=expected_dropped,
+            )
+            cell_count = len(valid_prediction_keys(rescored))
+            if cell_count != COMMON_MASK_CELL_COUNT:
+                raise ValueError(
+                    f"{variant} seed {seed} has {cell_count} common-mask cells; "
+                    f"expected {COMMON_MASK_CELL_COUNT}"
+                )
+            if verbose:
+                print(
+                    f"common_mask variant={variant} seed={seed} "
+                    f"cells={cell_count} keys_dropped={dropped_keys}"
+                )
+            yield variant, seed, frame, rescored, dropped_keys
 
 
 def calculate_metrics(frame: pd.DataFrame) -> dict[str, float | int]:
@@ -209,6 +368,84 @@ def write_aggregation(output_dir: Path, rows: list[dict[str, Any]]) -> None:
     )
 
 
+def aggregate_common_mask_records() -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for variant, seed, _frame, rescored, dropped_keys in iter_common_mask_runs():
+        metrics = calculate_metrics(rescored.reset_index())
+        records.append(
+            {
+                "variant": variant,
+                "seed": seed,
+                "keys_dropped": dropped_keys,
+                **metrics,
+            }
+        )
+    return records
+
+
+def aggregate_common_mask_metrics(
+    records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for variant in VARIANTS:
+        variant_records = [row for row in records if row["variant"] == variant]
+        if {int(row["seed"]) for row in variant_records} != set(SEEDS):
+            raise RuntimeError(
+                f"Expected seeds {SEEDS} for {variant} common-mask aggregation"
+            )
+        cell_counts = {int(row["valid_cells"]) for row in variant_records}
+        if cell_counts != {COMMON_MASK_CELL_COUNT}:
+            raise ValueError(f"Unexpected common-mask cell counts for {variant}")
+        for metric in METRIC_NAMES:
+            mean, standard_deviation = seed_mean_std(
+                [float(row[metric]) for row in variant_records]
+            )
+            rows.append(
+                {
+                    "variant": variant,
+                    "metric": metric,
+                    "seed_count": len(variant_records),
+                    "cell_count": COMMON_MASK_CELL_COUNT,
+                    "seed_mean": mean,
+                    "sample_sd": standard_deviation,
+                    "seeds": ",".join(
+                        str(seed) for seed in SEEDS
+                    ),
+                }
+            )
+    return rows
+
+
+def write_common_mask_aggregation(
+    output_dir: Path, rows: list[dict[str, Any]]
+) -> None:
+    if not rows:
+        raise ValueError("no common-mask validation metrics are available")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = output_dir / "seed_aggregates_common_mask.csv"
+    markdown_path = output_dir / "seed_aggregates_common_mask.md"
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    lines = [
+        "# Validation-only common-mask seed aggregation",
+        "",
+        "A/B/C were rescored on the D/F seed-42 validation mask.",
+        "All variants use 159,075 validation cells; frozen A/B/C results on "
+        "161,835 cells remain in `results/phase2`.",
+        "Values are seed means ± sample standard deviations (`ddof=1`) "
+        "across seeds 42, 43, and 44.",
+        "",
+        "| Variant | Metric | Seeds | Cell count | Mean ± sample SD |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for row in rows:
+        lines.append(
+            f"| {row['variant']} | {row['metric']} | {row['seed_count']} | "
+            f"{row['cell_count']:,} | "
+            f"{float(row['seed_mean']):.6f} ± {float(row['sample_sd']):.6f} |"
+        )
+    markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Aggregate validation metrics across Phase 2 and Phase 3 seeds."
@@ -218,7 +455,26 @@ def main() -> None:
         action="store_true",
         help="reproduce A/B/C MAE means from the existing summary without writing output",
     )
+    parser.add_argument(
+        "--common-mask",
+        action="store_true",
+        help="rescore all variants on D seed 42's validation mask",
+    )
     args = parser.parse_args()
+    if args.check_phase2 and args.common_mask:
+        parser.error("--check-phase2 and --common-mask cannot be combined")
+    if args.common_mask:
+        records = aggregate_common_mask_records()
+        rows = aggregate_common_mask_metrics(records)
+        output_dir = PROJECT_ROOT / "results" / "phase3"
+        write_common_mask_aggregation(output_dir, rows)
+        print(
+            f"wrote {output_dir / 'seed_aggregates_common_mask.csv'}"
+        )
+        print(
+            f"wrote {output_dir / 'seed_aggregates_common_mask.md'}"
+        )
+        return
     records = aggregate_records()
     if args.check_phase2:
         for message in validate_phase2_mae(records):
