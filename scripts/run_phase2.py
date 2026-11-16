@@ -896,9 +896,16 @@ def write_summary() -> None:
 
 
 def run(args: argparse.Namespace) -> None:
-    if args.variant in {"D", "F"}:
+    if args.variant in {"D", "F", "E_dense", "E_sparse"}:
         if getattr(args, "output_root", None) is not None:
-            raise ValueError("D/F outputs must use the fixed results/phase3 root")
+            output_root_name = (
+                "results/phase3_e"
+                if args.variant.startswith("E_")
+                else "results/phase3"
+            )
+            raise ValueError(
+                f"{args.variant} outputs must use the fixed {output_root_name} root"
+            )
         from src.engine.phase3_pipeline import run_phase3
 
         run_phase3(args)
@@ -1183,10 +1190,14 @@ def run(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Run one CUDA-compatible Phase 2 forecast experiment."
+        description="Run one CUDA-compatible Phase 2 or Phase 3 forecast experiment."
     )
     parser.add_argument("--mode", choices=("smoke", "main", "ablation"), default="main")
-    parser.add_argument("--variant", choices=("A", "B", "C", "D", "F"), required=True)
+    parser.add_argument(
+        "--variant",
+        choices=("A", "B", "C", "D", "F", "E_dense", "E_sparse"),
+        required=True,
+    )
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument(
         "--output-root",
@@ -1216,8 +1227,16 @@ def main() -> None:
     args = parser.parse_args()
     if args.epochs is None:
         args.epochs = 1 if args.mode == "smoke" else DEFAULT_EPOCHS
-    if args.mode == "smoke" and args.variant not in {"A", "D", "F"}:
-        parser.error("Smoke mode is supported for variant A or the Phase 3 D/F datasets.")
+    if args.mode == "smoke" and args.variant not in {
+        "A",
+        "D",
+        "F",
+        "E_dense",
+        "E_sparse",
+    }:
+        parser.error(
+            "Smoke mode is supported for variant A or the Phase 3 datasets."
+        )
     if args.mode == "ablation" and args.ablation == "none":
         parser.error("An ablation mode requires --ablation.")
     if args.mode != "ablation" and args.ablation != "none":

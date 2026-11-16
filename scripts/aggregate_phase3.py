@@ -283,6 +283,28 @@ def aggregate_records() -> list[dict[str, Any]]:
     return records
 
 
+def aggregate_e_records() -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    root = PROJECT_ROOT / "results" / "phase3_e"
+    for variant in ("E_dense", "E_sparse"):
+        for seed in SEEDS:
+            path = root / variant / f"seed_{seed}" / "validation_predictions.csv"
+            if not path.is_file():
+                raise FileNotFoundError(
+                    f"Missing validation predictions for {variant} seed {seed}: {path}"
+                )
+            frame = _read_predictions(path)
+            if "variant" not in frame or set(frame["variant"].astype(str)) != {
+                variant
+            }:
+                raise ValueError(
+                    f"{path} does not contain only variant {variant}"
+                )
+            metrics = calculate_metrics(frame)
+            records.append({"variant": variant, "seed": seed, **metrics})
+    return records
+
+
 def aggregate_metrics(
     records: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -344,13 +366,20 @@ def validate_phase2_mae(records: list[dict[str, Any]]) -> list[str]:
     return messages
 
 
-def write_aggregation(output_dir: Path, rows: list[dict[str, Any]]) -> None:
+def write_aggregation(
+    output_dir: Path,
+    rows: list[dict[str, Any]],
+    *,
+    csv_name: str = "seed_aggregates.csv",
+    markdown_name: str = "seed_aggregates.md",
+    title: str = "# Validation-only seed aggregation",
+) -> None:
     if not rows:
         raise ValueError("no validation run metrics are available to aggregate")
     output_dir.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows).to_csv(output_dir / "seed_aggregates.csv", index=False)
+    pd.DataFrame(rows).to_csv(output_dir / csv_name, index=False)
     lines = [
-        "# Validation-only seed aggregation",
+        title,
         "",
         "Seed means and sample standard deviations across seeds 42, 43, and 44.",
         "All metrics use validation predictions only.",
@@ -363,7 +392,7 @@ def write_aggregation(output_dir: Path, rows: list[dict[str, Any]]) -> None:
             f"| {row['variant']} | {row['metric']} | {row['seed_count']} | "
             f"{float(row['seed_mean']):.6f} ± {float(row['sample_sd']):.6f} |"
         )
-    (output_dir / "seed_aggregates.md").write_text(
+    (output_dir / markdown_name).write_text(
         "\n".join(lines) + "\n", encoding="utf-8"
     )
 
@@ -460,9 +489,30 @@ def main() -> None:
         action="store_true",
         help="rescore all variants on D seed 42's validation mask",
     )
+    parser.add_argument(
+        "--dataset",
+        choices=("e",),
+        help="aggregate only E_dense and E_sparse validation predictions",
+    )
     args = parser.parse_args()
+    if args.dataset and (args.check_phase2 or args.common_mask):
+        parser.error("--dataset e cannot be combined with other aggregation modes")
     if args.check_phase2 and args.common_mask:
         parser.error("--check-phase2 and --common-mask cannot be combined")
+    if args.dataset == "e":
+        records = aggregate_e_records()
+        rows = aggregate_metrics(records)
+        output_dir = PROJECT_ROOT / "results" / "phase3_e"
+        write_aggregation(
+            output_dir,
+            rows,
+            csv_name="seed_aggregates_e.csv",
+            markdown_name="seed_aggregates_e.md",
+            title="# Validation-only Beijing E seed aggregation",
+        )
+        print(f"wrote {output_dir / 'seed_aggregates_e.csv'}")
+        print(f"wrote {output_dir / 'seed_aggregates_e.md'}")
+        return
     if args.common_mask:
         records = aggregate_common_mask_records()
         rows = aggregate_common_mask_metrics(records)

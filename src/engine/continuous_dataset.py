@@ -17,13 +17,15 @@ WINDOW_STRIDE = 1
 STATION_COUNT = 5
 
 
-def _station_coordinates(data_dir: Path) -> np.ndarray:
+def _station_coordinates(
+    data_dir: Path, station_count: int = STATION_COUNT
+) -> np.ndarray:
     with (data_dir / "stations_selected.csv").open(
         encoding="utf-8", newline=""
     ) as file:
         rows = sorted(csv.DictReader(file), key=lambda row: int(row["node_id"]))
-    if len(rows) != STATION_COUNT:
-        raise ValueError(f"expected {STATION_COUNT} stations, found {len(rows)}")
+    if len(rows) != station_count:
+        raise ValueError(f"expected {station_count} stations, found {len(rows)}")
     return np.asarray(
         [
             [float(row["latitude"]), float(row["longitude"])]
@@ -34,12 +36,19 @@ def _station_coordinates(data_dir: Path) -> np.ndarray:
 
 
 def wind_uv_to_graphs(
-    wind_uv: np.ndarray, station_coordinates: np.ndarray
+    wind_uv: np.ndarray,
+    station_coordinates: np.ndarray,
 ) -> np.ndarray:
     """Rebuild the prepared ±45° wind-toward graphs from raw east/north UV."""
     vectors = np.asarray(wind_uv, dtype=np.float64)
-    if vectors.ndim != 3 or vectors.shape[1:] != (STATION_COUNT, 2):
-        raise ValueError(f"Wind_UV must have shape (time,5,2), got {vectors.shape}")
+    if (
+        vectors.ndim != 3
+        or vectors.shape[1:] != (station_coordinates.shape[0], 2)
+    ):
+        raise ValueError(
+            "Wind_UV must have shape "
+            f"(time,{station_coordinates.shape[0]},2), got {vectors.shape}"
+        )
     if not np.isfinite(vectors).all():
         raise ValueError("Wind_UV contains non-finite values")
 
@@ -89,6 +98,7 @@ class ContinuousWindowDataset(Dataset):
         split: str,
         *,
         channel_count: int,
+        station_count: int = STATION_COUNT,
     ) -> None:
         normalized_split = "validation" if split == "val" else split
         if normalized_split not in {"train", "validation"}:
@@ -100,11 +110,14 @@ class ContinuousWindowDataset(Dataset):
             raise ValueError(
                 f"split must be train or validation; got {split!r}"
             )
-        if variant not in {"D", "F"}:
-            raise ValueError(f"continuous windows are only available for D/F, got {variant!r}")
-        if channel_count != (7 if variant == "D" else 11):
+        if variant not in {"D", "F", "E_dense", "E_sparse"}:
             raise ValueError(
-                f"{variant} requires {7 if variant == 'D' else 11} channels, "
+                f"continuous windows are not available for {variant!r}"
+            )
+        expected_channel_count = 11 if variant == "F" else 7
+        if channel_count != expected_channel_count:
+            raise ValueError(
+                f"{variant} requires {expected_channel_count} channels, "
                 f"got {channel_count}"
             )
 
@@ -112,6 +125,7 @@ class ContinuousWindowDataset(Dataset):
         self.variant = variant
         self.split = normalized_split
         self.channel_count = channel_count
+        self.station_count = station_count
         split_dir = self.data_dir / normalized_split
         self.x_features = np.load(split_dir / "X_features.npy")
         self.mask = np.load(split_dir / "M_mask.npy")
@@ -120,15 +134,16 @@ class ContinuousWindowDataset(Dataset):
 
         if (
             self.x_features.ndim != 3
-            or self.x_features.shape[1:] != (STATION_COUNT, channel_count)
+            or self.x_features.shape[1:] != (station_count, channel_count)
         ):
             raise ValueError(
-                f"X_features expected (T,5,{channel_count}), got {self.x_features.shape}"
+                "X_features expected "
+                f"(T,{station_count},{channel_count}), got {self.x_features.shape}"
             )
         time_count = self.x_features.shape[0]
-        if self.mask.shape != (time_count, STATION_COUNT):
+        if self.mask.shape != (time_count, station_count):
             raise ValueError(f"M_mask has unexpected shape {self.mask.shape}")
-        if self.target_raw.shape != (time_count, STATION_COUNT):
+        if self.target_raw.shape != (time_count, station_count):
             raise ValueError(f"PM25_raw has unexpected shape {self.target_raw.shape}")
         if self.timestamps.shape != (time_count,):
             raise ValueError(f"timestamps has unexpected shape {self.timestamps.shape}")
@@ -139,11 +154,15 @@ class ContinuousWindowDataset(Dataset):
         if not np.array_equal(np.isfinite(self.target_raw), self.mask.astype(bool)):
             raise ValueError("PM25_raw finite entries do not match M_mask")
 
-        if variant == "D":
+        if variant != "F":
             self.wind_graphs = np.load(
                 split_dir / "Wind_Graphs.npy"
             )
-            if self.wind_graphs.shape != (time_count, STATION_COUNT, STATION_COUNT):
+            if self.wind_graphs.shape != (
+                time_count,
+                station_count,
+                station_count,
+            ):
                 raise ValueError(
                     f"Wind_Graphs has unexpected shape {self.wind_graphs.shape}"
                 )
@@ -151,10 +170,11 @@ class ContinuousWindowDataset(Dataset):
                 raise TypeError("Wind_Graphs must be int8")
         else:
             wind_uv = np.load(split_dir / "Wind_UV.npy")
-            if wind_uv.shape != (time_count, STATION_COUNT, 2):
+            if wind_uv.shape != (time_count, station_count, 2):
                 raise ValueError(f"Wind_UV has unexpected shape {wind_uv.shape}")
             self.wind_graphs = wind_uv_to_graphs(
-                wind_uv, _station_coordinates(self.data_dir)
+                wind_uv,
+                _station_coordinates(self.data_dir, station_count),
             )
 
         final_start = time_count - HISTORY_HOURS - HORIZON_HOURS
@@ -163,7 +183,7 @@ class ContinuousWindowDataset(Dataset):
         )
         target_mask = np.asarray(self.mask, dtype=np.float64)
         prefix = np.concatenate(
-            (np.zeros((1, STATION_COUNT)), np.cumsum(target_mask, axis=0)),
+            (np.zeros((1, station_count)), np.cumsum(target_mask, axis=0)),
             axis=0,
         )
         window_valid_counts = (
@@ -178,7 +198,7 @@ class ContinuousWindowDataset(Dataset):
         ]
         persistence_prefix = np.concatenate(
             (
-                np.zeros((1, STATION_COUNT)),
+                np.zeros((1, station_count)),
                 np.cumsum(same_hour_yesterday, axis=0),
             ),
             axis=0,
@@ -226,11 +246,12 @@ class ContinuousWindowDataset(Dataset):
                 self.target_raw[history_end - 1],
                 np.nan,
             ),
-            (HORIZON_HOURS, STATION_COUNT),
+            (HORIZON_HOURS, self.station_count),
         ).copy()
         last_observed_mask = (
             np.broadcast_to(
-                self.mask[history_end - 1], (HORIZON_HOURS, STATION_COUNT)
+                self.mask[history_end - 1],
+                (HORIZON_HOURS, self.station_count),
             ).copy()
             * y_mask
         )
@@ -252,18 +273,28 @@ class ContinuousWindowDataset(Dataset):
         }
         assert tensors["X_history"].shape == (
             24,
-            STATION_COUNT,
+            self.station_count,
             self.channel_count,
         )
-        assert tensors["Wind_Graphs"].shape == (24, STATION_COUNT, STATION_COUNT)
-        assert tensors["Future_Meteo"].shape == (24, STATION_COUNT, 2)
-        assert tensors["Y_target"].shape == (24, STATION_COUNT)
-        assert tensors["Y_mask"].shape == (24, STATION_COUNT)
-        assert tensors["Y_target_raw"].shape == (24, STATION_COUNT)
-        assert tensors["Y_persistence_raw"].shape == (24, STATION_COUNT)
-        assert tensors["Persistence_mask"].shape == (24, STATION_COUNT)
-        assert tensors["Y_last_observed_raw"].shape == (24, STATION_COUNT)
-        assert tensors["Last_observed_mask"].shape == (24, STATION_COUNT)
+        assert tensors["Wind_Graphs"].shape == (
+            24,
+            self.station_count,
+            self.station_count,
+        )
+        assert tensors["Future_Meteo"].shape == (24, self.station_count, 2)
+        assert tensors["Y_target"].shape == (24, self.station_count)
+        assert tensors["Y_mask"].shape == (24, self.station_count)
+        assert tensors["Y_target_raw"].shape == (24, self.station_count)
+        assert tensors["Y_persistence_raw"].shape == (24, self.station_count)
+        assert tensors["Persistence_mask"].shape == (24, self.station_count)
+        assert tensors["Y_last_observed_raw"].shape == (
+            24,
+            self.station_count,
+        )
+        assert tensors["Last_observed_mask"].shape == (
+            24,
+            self.station_count,
+        )
         assert tensors["target_timestamps"].shape == (24,)
         return tensors
 

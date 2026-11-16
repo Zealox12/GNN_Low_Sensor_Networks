@@ -22,6 +22,7 @@ from config import (
     LSTM_HIDDEN,
     VARIANT_CHANNELS,
     VARIANT_DATA_DIRS,
+    VARIANT_STATION_COUNTS,
 )
 from src.engine.continuous_dataset import (
     ContinuousWindowDataset,
@@ -101,13 +102,24 @@ def _git_state() -> tuple[str, bool]:
     return commit_hash, bool(status.strip())
 
 
-def _station_ids(data_dir: Path) -> list[str]:
+def _phase3_seed_output_dir(
+    variant: str,
+    seed: int,
+    project_root: Path = PROJECT_ROOT,
+) -> Path:
+    result_dir = "phase3_e" if variant.startswith("E_") else "phase3"
+    return project_root / "results" / result_dir / variant / f"seed_{seed}"
+
+
+def _station_ids(data_dir: Path, station_count: int = 5) -> list[str]:
     with (data_dir / "stations_selected.csv").open(
         encoding="utf-8", newline=""
     ) as file:
         rows = sorted(csv.DictReader(file), key=lambda row: int(row["node_id"]))
-    if len(rows) != 5:
-        raise ValueError(f"expected 5 stations, found {len(rows)}")
+    if len(rows) != station_count:
+        raise ValueError(
+            f"expected {station_count} stations, found {len(rows)}"
+        )
     return [row["station_id"] for row in rows]
 
 
@@ -533,8 +545,10 @@ def _write_validation_predictions(
 
 def run_phase3(args: Any) -> None:
     variant = args.variant
-    if variant not in {"D", "F"}:
-        raise ValueError(f"Phase 3 runner only supports D/F, got {variant!r}")
+    if variant not in {"D", "F", "E_dense", "E_sparse"}:
+        raise ValueError(
+            f"Phase 3 runner does not support {variant!r}"
+        )
     if args.mode not in {"smoke", "main"}:
         raise ValueError("Phase 3 supports only --mode smoke or --mode main")
     if args.seed not in {42, 43, 44}:
@@ -576,11 +590,20 @@ def run_phase3(args: Any) -> None:
         graph_audit = None
 
     channel_count = VARIANT_CHANNELS[variant]
+    station_count = VARIANT_STATION_COUNTS[variant]
     train_dataset = ContinuousWindowDataset(
-        data_dir, variant, "train", channel_count=channel_count
+        data_dir,
+        variant,
+        "train",
+        channel_count=channel_count,
+        station_count=station_count,
     )
     validation_dataset = ContinuousWindowDataset(
-        data_dir, variant, "validation", channel_count=channel_count
+        data_dir,
+        variant,
+        "validation",
+        channel_count=channel_count,
+        station_count=station_count,
     )
     split_counts = {
         "train": {
@@ -605,12 +628,15 @@ def run_phase3(args: Any) -> None:
         )
 
     commit_hash, dirty_worktree = _git_state()
-    seed_dir = PROJECT_ROOT / "results" / "phase3" / variant / f"seed_{args.seed}"
-    output_dir = (
-        seed_dir / f"smoke_{args.device}"
-        if args.mode == "smoke"
-        else seed_dir
-    )
+    seed_dir = _phase3_seed_output_dir(variant, args.seed)
+    if args.mode == "smoke":
+        smoke_name = f"smoke_{args.device}"
+        smoke_tag = getattr(args, "smoke_tag", None)
+        if variant.startswith("E_") and smoke_tag:
+            smoke_name = f"{smoke_name}_{smoke_tag}"
+        output_dir = seed_dir / smoke_name
+    else:
+        output_dir = seed_dir
     if (output_dir / "run_log.json").exists() or (output_dir / "config.json").exists():
         raise FileExistsError(f"Refusing to overwrite Phase 3 run: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -660,14 +686,19 @@ def run_phase3(args: Any) -> None:
         "data_dir": str(data_dir),
         "seed": args.seed,
         "channel_count": channel_count,
-        "station_count": 5,
+        "station_count": station_count,
         "architecture": model_config,
         "hyperparameters": hyperparameters,
         "target_transform": {
             "formula": "expm1(z * std + mean)",
             "mean": mean,
             "std": std,
-            "inverse_clipping": False,
+            "inverse_clipping": variant not in {
+                "D",
+                "F",
+                "E_dense",
+                "E_sparse",
+            },
         },
         "window_counts": split_counts,
         "graph_equivalence": graph_audit,
@@ -771,7 +802,7 @@ def run_phase3(args: Any) -> None:
     last_observed_prediction = np.concatenate(last_observed_parts)
     last_observed_valid = np.concatenate(last_observed_valid_parts) & valid
     timestamps = np.concatenate(timestamp_parts)
-    station_ids = _station_ids(Path(data_dir))
+    station_ids = _station_ids(Path(data_dir), station_count)
     validation_metrics = _metric_report(
         target_raw,
         prediction_raw,
@@ -855,7 +886,7 @@ def run_phase3(args: Any) -> None:
         "hyperparameters": hyperparameters,
         "architecture": model_config,
         "channel_count": channel_count,
-        "station_count": 5,
+        "station_count": station_count,
         "window_counts": split_counts,
         "best_epoch": int(checkpoint["epoch"]),
         "training_seconds": training_seconds,

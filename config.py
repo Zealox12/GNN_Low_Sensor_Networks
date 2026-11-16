@@ -8,8 +8,27 @@ VARIANT_DATA_DIRS = {
     "C": PROJECT_ROOT / "data" / "processed" / "data_C_clipped_log_transform",
     "D": PROJECT_ROOT / "data" / "processed" / "data_D_zero_filled_masked",
     "F": PROJECT_ROOT / "data" / "processed" / "data_F_diurnal_wind_uv",
+    "E_dense": PROJECT_ROOT / "data" / "processed" / "KDD_Dense",
+    "E_sparse": PROJECT_ROOT / "data" / "processed" / "KDD_Sparse",
 }
-VARIANT_CHANNELS = {"A": 7, "B": 7, "C": 7, "D": 7, "F": 11}
+VARIANT_CHANNELS = {
+    "A": 7,
+    "B": 7,
+    "C": 7,
+    "D": 7,
+    "F": 11,
+    "E_dense": 7,
+    "E_sparse": 7,
+}
+VARIANT_STATION_COUNTS = {
+    "A": 5,
+    "B": 5,
+    "C": 5,
+    "D": 5,
+    "F": 5,
+    "E_dense": 34,
+    "E_sparse": 5,
+}
 DATA_DIR = VARIANT_DATA_DIRS["A"]
 ARTIFACT_DIR = PROJECT_ROOT / "artifacts"
 CHECKPOINT_DIR = ARTIFACT_DIR / "checkpoints"

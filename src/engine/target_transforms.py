@@ -10,6 +10,8 @@ VARIANT_NAMES = {
     "data_C_clipped_log_transform": "C",
     "data_D_zero_filled_masked": "D",
     "data_F_diurnal_wind_uv": "F",
+    "KDD_Dense": "E_dense",
+    "KDD_Sparse": "E_sparse",
 }
 
 
@@ -20,7 +22,7 @@ def inverse_transform(
     std: float,
 ) -> np.ndarray:
     """Convert standardized PM2.5 predictions to original units (ug/m3)."""
-    if variant not in {"A", "B", "C", "D", "F"}:
+    if variant not in {"A", "B", "C", "D", "F", "E_dense", "E_sparse"}:
         raise ValueError(f"Unknown data variant: {variant!r}")
     if not np.isfinite(mean) or not np.isfinite(std) or std <= 0:
         raise ValueError(f"Invalid PM2.5 normalization statistics: mean={mean}, std={std}")
@@ -28,7 +30,7 @@ def inverse_transform(
     transformed = np.asarray(values) * std + mean
     if variant == "A":
         return transformed
-    if variant in {"D", "F"}:
+    if variant in {"D", "F", "E_dense", "E_sparse"}:
         return np.expm1(transformed)
     return np.maximum(np.expm1(transformed), 0)
 
@@ -42,7 +44,7 @@ def load_target_transform(data_dir: str | Path) -> tuple[str, float, float]:
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
 
     variant = metadata.get("variant") or VARIANT_NAMES.get(data_path.name)
-    if variant not in {"A", "B", "C", "D", "F"}:
+    if variant not in {"A", "B", "C", "D", "F", "E_dense", "E_sparse"}:
         raise ValueError(f"Could not identify supported variant for {data_path}")
 
     if "pm25" in metadata:
