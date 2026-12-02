@@ -11,6 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from config import RESULTS_DIR
 from scripts.make_validation_phase2_figures import COLORS as PHASE2_COLORS
 from scripts.aggregate_phase3 import (
     COMMON_MASK_CELL_COUNT,
@@ -20,7 +21,7 @@ from src.engine.metrics_extra import metric_values, spatial_r2_rows, spatial_r2_
 
 PHASE2_ROOT = PROJECT_ROOT / "results" / "phase2"
 PHASE3_ROOT = PROJECT_ROOT / "results" / "phase3"
-FIGURE_DIR = PHASE3_ROOT / "figures"
+FIGURE_DIR = RESULTS_DIR / "phase3" / "figures"
 VARIANTS = ("A", "B", "C", "D", "F")
 SEEDS = (42, 43, 44)
 EXPECTED_CELLS = COMMON_MASK_CELL_COUNT

@@ -633,7 +633,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.bootstrap_resamples <= 0:
         parser.error("--bootstrap-resamples must be positive")
-    output_dir = PROJECT_ROOT / "results" / "phase2"
+    output_dir = RESULTS_DIR / "phase2"
     if args.markdown_only:
         metrics_path = output_dir / "extra_metrics.csv"
         bootstrap_path = output_dir / "extra_metrics_bootstrap.csv"

@@ -11,6 +11,7 @@ import argparse
 import csv
 import json
 import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -26,8 +27,14 @@ import torch
 from torch.utils.data import DataLoader
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config import RESULTS_DIR
+
 LOCKED_CONFIG_PATH = PROJECT_ROOT / "results" / "LOCKED_CONFIG.json"
-RUN_MARKER_PATH = PROJECT_ROOT / "results" / "FINAL_TEST_STARTED"
+LEGACY_RUN_MARKER_PATH = PROJECT_ROOT / "results" / "FINAL_TEST_STARTED"
+RUN_MARKER_PATH = RESULTS_DIR / "FINAL_TEST_STARTED"
 RAW_PATH = (
     PROJECT_ROOT
     / "data"
@@ -377,14 +384,22 @@ def run_final_test(config: dict[str, Any]) -> Path:
 
     started_at = datetime.now(timezone.utc)
     timestamp_label = started_at.strftime("%Y%m%d_%H%M%S")
-    if RUN_MARKER_PATH.exists():
+    existing_marker = next(
+        (
+            path
+            for path in (RUN_MARKER_PATH, LEGACY_RUN_MARKER_PATH)
+            if path.exists()
+        ),
+        None,
+    )
+    if existing_marker is not None:
         raise FileExistsError(
-            f"Final test was already started ({RUN_MARKER_PATH}); refusing a second run."
+            f"Final test was already started ({existing_marker}); refusing a second run."
         )
     RUN_MARKER_PATH.parent.mkdir(parents=True, exist_ok=True)
     with RUN_MARKER_PATH.open("x", encoding="utf-8") as marker:
         marker.write(started_at.isoformat() + "\n")
-    output_dir = PROJECT_ROOT / "results" / f"final_test_{timestamp_label}"
+    output_dir = RESULTS_DIR / f"final_test_{timestamp_label}"
     output_dir.mkdir(parents=False, exist_ok=False)
 
     weather_mode = WEATHER_MODES[settings["use_weather_lstm"]]
@@ -422,7 +437,7 @@ def run_final_test(config: dict[str, Any]) -> Path:
     predictions: dict[str, np.ndarray] = {}
     all_metrics: list[dict[str, Any]] = []
     for seed, (checkpoint_path, checkpoint, run_config) in checkpoints.items():
-        model = WindGatedSTGNN(**checkpoint["model_config"]).to(device)
+        model = WindGatedSTGNN.from_config(checkpoint["model_config"]).to(device)
         model.load_state_dict(checkpoint["model_state_dict"])
         model.eval()
         predicted_batches: list[np.ndarray] = []

@@ -15,12 +15,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.report_phase2_extra_metrics import WEATHER_LSTM, WEATHER_ORACLE
+from config import RESULTS_DIR
 from src.engine.handoff_dataset import HandoffDataset, require_development_split
 from src.engine.target_transforms import inverse_transform
 from src.models.wind_gated_stgnn import WindGatedSTGNN
 
 METRICS_PATH = PROJECT_ROOT / "results" / "phase2" / "extra_metrics.csv"
-FIGURE_DIR = PROJECT_ROOT / "results" / "phase2" / "figures"
+FIGURE_DIR = RESULTS_DIR / "phase2" / "figures"
 COLORS = {
     "A": "#4477AA",
     "B": "#EE6677",
@@ -364,7 +365,7 @@ def calculate_train_metrics() -> list[dict[str, Any]]:
             run_dir = PROJECT_ROOT / "results" / "phase2" / variant / f"seed_{seed}"
             config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
             checkpoint = torch.load(run_dir / "best.pt", map_location="cpu")
-            model = WindGatedSTGNN(**checkpoint["model_config"])
+            model = WindGatedSTGNN.from_config(checkpoint["model_config"])
             model.load_state_dict(checkpoint["model_state_dict"])
             model.to(device)
             model.eval()

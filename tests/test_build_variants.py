@@ -6,6 +6,7 @@ import pandas as pd
 from scripts.build_variants import (
     causal_forward_fill,
     fit_variant_statistics,
+    reconstruct_wind_graphs,
     transform_target,
     verify_c_clip_difference,
     _metadata_for_variant,
@@ -13,6 +14,40 @@ from scripts.build_variants import (
 
 
 class BuildVariantsTests(unittest.TestCase):
+    def test_wind_cone_angles_preserve_default_and_nest_edges(self) -> None:
+        coordinates = np.array(
+            [
+                [0.0, 0.0],
+                [0.0, 1.0],
+                [1.0, 0.0],
+            ],
+            dtype=np.float64,
+        )
+        direction_from = np.array([[270.0, 270.0, 270.0]])
+        default_graphs = reconstruct_wind_graphs(
+            coordinates,
+            direction_from,
+        )
+        cone45 = reconstruct_wind_graphs(
+            coordinates,
+            direction_from,
+            half_angle_deg=45.0,
+        )
+        cone90 = reconstruct_wind_graphs(
+            coordinates,
+            direction_from,
+            half_angle_deg=90.0,
+        )
+        cone135 = reconstruct_wind_graphs(
+            coordinates,
+            direction_from,
+            half_angle_deg=135.0,
+        )
+
+        np.testing.assert_array_equal(cone45, default_graphs)
+        self.assertTrue(np.all(~cone45.astype(bool) | cone90.astype(bool)))
+        self.assertTrue(np.all(~cone90.astype(bool) | cone135.astype(bool)))
+
     def test_statistics_ignore_rows_after_training_cutoff(self) -> None:
         frame = pd.DataFrame(
             {

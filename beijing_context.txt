@@ -1,0 +1,4099 @@
+﻿
+
+
+######## python processes ########
+
+   Id        CPU StartTime           
+   --        --- ---------           
+21528 684.953125 12/2/2026 8:46:30 AM
+34616          0 12/2/2026 8:46:30 AM
+
+
+
+
+
+######## built folders ########
+beijing_N05
+
+Name                  Length
+----                  ------
+test                        
+train                       
+validation                  
+build_report.json     10662 
+eval_node_mask.npy    133   
+metadata.json         1497  
+node_idx_original.npy 168   
+scaler_stats.json     744   
+static_adj.npy        228   
+stations_selected.csv 523   
+
+
+
+beijing_N05_burst
+
+Name                  Length
+----                  ------
+test                        
+train                       
+validation                  
+build_report.json     11387 
+eval_node_mask.npy    133   
+metadata.json         1503  
+node_idx_original.npy 168   
+scaler_stats.json     744   
+static_adj.npy        228   
+stations_selected.csv 523   
+
+
+
+beijing_N10
+
+Name                  Length
+----                  ------
+test                        
+train                       
+validation                  
+build_report.json     16339 
+eval_node_mask.npy    138   
+metadata.json         1601  
+node_idx_original.npy 208   
+scaler_stats.json     744   
+static_adj.npy        528   
+stations_selected.csv 933   
+
+
+
+beijing_N17
+
+Name                  Length
+----                  ------
+test                        
+train                       
+validation                  
+build_report.json     24154 
+eval_node_mask.npy    145   
+metadata.json         1732  
+node_idx_original.npy 264   
+scaler_stats.json     744   
+static_adj.npy        1284  
+stations_selected.csv 1475  
+
+
+
+beijing_N34
+
+Name                  Length
+----                  ------
+test                        
+train                       
+validation                  
+build_report.json     43123 
+eval_node_mask.npy    162   
+metadata.json         2095  
+node_idx_original.npy 400   
+scaler_stats.json     744   
+static_adj.npy        4752  
+stations_selected.csv 2870  
+
+
+
+beijing_N34_burst
+
+Name                  Length
+----                  ------
+test                        
+train                       
+validation                  
+build_report.json     46841 
+eval_node_mask.npy    162   
+metadata.json         2101  
+node_idx_original.npy 400   
+scaler_stats.json     744   
+static_adj.npy        4752  
+stations_selected.csv 2870  
+
+
+
+knowair_cone45
+
+Name               Length
+----               ------
+test                     
+train                    
+validation               
+build_report.json  7107  
+eval_node_mask.npy 312   
+metadata.json      652   
+scaler_stats.json  8020  
+static_adj.npy     135552
+
+
+
+knowair_cone90
+
+Name               Length
+----               ------
+test                     
+train                    
+validation               
+build_report.json  7106  
+eval_node_mask.npy 312   
+metadata.json      652   
+scaler_stats.json  8020  
+static_adj.npy     135552
+
+
+
+
+
+######## scripts\data_e\build_beijing.py ########
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Any
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.data_e.beijing_build import build_beijing
+
+
+def _format_summary(summary: dict[str, Any]) -> str:
+    header = (
+        "variant       N  windows(train/val/test)  expected_val_cells"
+        "  expected_val_cells_dense  observed_share(val)"
+    )
+    rows = [header]
+    for row in summary["table"]:
+        counts = row["window_counts"]
+        rows.append(
+            f"{row['variant']:<14} {row['N']:>2}  "
+            f"{counts['train']}/{counts['validation']}/{counts['test']} "
+            f"{row['expected_val_cells']:>19} "
+            f"{row['expected_val_cells_dense']:>25} "
+            f"{row['target_station_observed_share_by_split']['validation']:.6f}"
+        )
+    return "\n".join(rows)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Build all six Beijing Dataset E variants."
+    )
+    default_input = (
+        REPO_ROOT
+        / "data_e"
+        / "data_beijing"
+        / "external"
+        / "beijing"
+    )
+    parser.add_argument("--input-dir", type=Path, default=default_input)
+    parser.add_argument(
+        "--output-root",
+        type=Path,
+        default=REPO_ROOT / "data_e" / "built",
+    )
+    args = parser.parse_args()
+
+    summary = build_beijing(args.input_dir, args.output_root)
+    print(_format_summary(summary), flush=True)
+
+
+if __name__ == "__main__":
+    main()
+
+
+######## src\data_e\beijing_build.py ########
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from src.data_e.knowair_graphs import (
+    circular_angular_difference,
+    compute_window_starts,
+    haversine_km,
+    pairwise_bearings,
+)
+
+
+SPLITS = ("train", "validation", "test")
+EXPECTED_SPLIT_SIZES = {
+    "train": 6637,
+    "validation": 1422,
+    "test": 1423,
+}
+EXPECTED_WINDOW_COUNTS = {
+    "train": 6590,
+    "validation": 1375,
+    "test": 1376,
+}
+INPUT_VARIABLES = (
+    "pm25_wang_interp",
+    "pm25_raw",
+    "pm25_observed_mask",
+    "temp",
+    "press",
+    "rh",
+    "u_wind",
+    "v_wind",
+)
+METEO_CHANNELS = ("temp", "press", "rh", "u_wind", "v_wind")
+TARGET_STATION_KEYS = {
+    "beibuxinqu",
+    "mentougou",
+    "pinggu",
+    "tiantan",
+    "yungang",
+}
+VARIANT_DEFINITIONS = (
+    ("beijing_N34", "N34", False),
+    ("beijing_N17", "N17", False),
+    ("beijing_N10", "N10", False),
+    ("beijing_N05", "N05", False),
+    ("beijing_N34_burst", "N34", True),
+    ("beijing_N05_burst", "N05", True),
+)
+HISTORY_STEPS = 24
+HORIZON_STEPS = 24
+STEP_HOURS = 1
+BURST_MISSING_SHARE = 0.162
+BURST_MEAN_RUN_HOURS = 24
+BURST_MAX_RUN_HOURS = 112
+RANDOM_SEED = 42
+
+
+def _as_bool(value: Any) -> bool:
+    if pd.isna(value):
+        return False
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    return str(value).strip().casefold() in {"true", "1", "yes"}
+
+
+def _station_key(row: pd.Series) -> str:
+    if "station_key" in row.index and pd.notna(row["station_key"]):
+        return str(row["station_key"])
+    return str(row["station_id"]).removesuffix("_aq")
+
+
+def target_station_mask(stations: pd.DataFrame) -> np.ndarray:
+    if "is_target" not in stations:
+        raise ValueError("stations_beijing.csv must contain is_target")
+    return stations["is_target"].map(_as_bool).to_numpy(dtype=bool)
+
+
+def make_station_subsets(
+    stations: pd.DataFrame,
+    seed: int = RANDOM_SEED,
+) -> dict[str, np.ndarray]:
+    ordered = stations.sort_values("node_idx").reset_index(drop=True)
+    node_indices = ordered["node_idx"].to_numpy(dtype=np.int64)
+    if not np.array_equal(node_indices, np.arange(node_indices.size)):
+        raise ValueError("station node_idx values must be contiguous from zero")
+    targets = target_station_mask(ordered)
+    target_indices = node_indices[targets]
+    non_target_indices = node_indices[~targets]
+    if target_indices.size != 5 or non_target_indices.size != 29:
+        raise ValueError("Beijing subsets require five targets and 29 non-targets")
+    target_keys = {
+        _station_key(row)
+        for _, row in ordered.loc[targets].iterrows()
+    }
+    if target_keys != TARGET_STATION_KEYS:
+        raise ValueError(
+            "is_target stations differ from the required Beijing targets: "
+            f"{sorted(target_keys)}"
+        )
+
+    permutation = np.random.default_rng(seed).permutation(non_target_indices)
+    n05 = np.sort(target_indices)
+    n10 = np.sort(np.concatenate((target_indices, permutation[:5])))
+    n17 = np.sort(np.concatenate((n10, permutation[5:12])))
+    n34 = node_indices.copy()
+    subsets = {"N05": n05, "N10": n10, "N17": n17, "N34": n34}
+    if not (
+        set(n05).issubset(n10)
+        and set(n10).issubset(n17)
+        and set(n17).issubset(n34)
+    ):
+        raise AssertionError("generated station subsets are not strictly nested")
+    if not all(set(target_indices).issubset(subset) for subset in subsets.values()):
+        raise AssertionError("a station subset omitted a target station")
+    return subsets
+
+
+def pivot_beijing_frame(
+    frame: pd.DataFrame,
+    stations: pd.DataFrame,
+) -> dict[str, Any]:
+    required = {
+        "timestamp_utc",
+        "node_idx",
+        "split",
+        *INPUT_VARIABLES,
+    }
+    missing_columns = required - set(frame.columns)
+    if missing_columns:
+        raise ValueError(
+            f"aligned Beijing parquet is missing columns: {sorted(missing_columns)}"
+        )
+    ordered_stations = stations.sort_values("node_idx").reset_index(drop=True)
+    node_indices = ordered_stations["node_idx"].to_numpy(dtype=np.int64)
+    if not np.array_equal(node_indices, np.arange(node_indices.size)):
+        raise ValueError("station node_idx values must be contiguous from zero")
+
+    aligned = frame.copy()
+    aligned["timestamp_utc"] = pd.to_datetime(
+        aligned["timestamp_utc"],
+        utc=True,
+        errors="raise",
+    )
+    aligned["node_idx"] = pd.to_numeric(
+        aligned["node_idx"],
+        errors="raise",
+    ).astype(np.int64)
+    aligned["split"] = aligned["split"].astype(str)
+    if aligned.duplicated(["timestamp_utc", "node_idx"]).any():
+        raise ValueError("parquet contains duplicate timestamp_utc/node_idx rows")
+    if set(aligned["node_idx"].unique()) != set(node_indices):
+        raise ValueError("parquet node_idx values do not match stations_beijing.csv")
+    if set(aligned["split"].unique()) != set(SPLITS):
+        raise ValueError(
+            f"split values must be {SPLITS}, got {sorted(aligned['split'].unique())}"
+        )
+
+    times = pd.DatetimeIndex(
+        aligned["timestamp_utc"].drop_duplicates().sort_values()
+    )
+    rows_per_time = aligned.groupby("timestamp_utc").size().reindex(times)
+    if rows_per_time.isna().any() or not (rows_per_time == node_indices.size).all():
+        raise ValueError("every timestamp must contain exactly one row per station")
+    split_per_time = (
+        aligned.groupby("timestamp_utc", sort=False)["split"]
+        .nunique()
+        .reindex(times)
+    )
+    if split_per_time.isna().any() or not (split_per_time == 1).all():
+        raise ValueError("all stations at a timestamp must have the same split")
+    split_labels = (
+        aligned.drop_duplicates("timestamp_utc")
+        .set_index("timestamp_utc")["split"]
+        .reindex(times)
+        .astype(str)
+        .tolist()
+    )
+    split_runs: list[tuple[str, int]] = []
+    for label in split_labels:
+        if split_runs and split_runs[-1][0] == label:
+            previous_label, previous_count = split_runs[-1]
+            split_runs[-1] = (previous_label, previous_count + 1)
+        else:
+            split_runs.append((label, 1))
+    if [label for label, _ in split_runs] != list(SPLITS):
+        raise ValueError("train, validation, and test must be contiguous in time order")
+    if times.size > 1 and not np.all(np.diff(times.asi8) == 3_600_000_000_000):
+        raise ValueError("timestamp_utc must be a contiguous hourly grid")
+
+    values_by_name: dict[str, np.ndarray] = {}
+    for name in INPUT_VARIABLES:
+        pivoted = aligned.pivot(
+            index="timestamp_utc",
+            columns="node_idx",
+            values=name,
+        ).reindex(index=times, columns=node_indices)
+        values_by_name[name] = pivoted.to_numpy(dtype=np.float64)
+
+    timestamps = times.tz_convert(None).to_numpy(dtype="datetime64[ns]")
+    return {
+        "timestamps": timestamps,
+        "split_labels": np.asarray(split_labels, dtype=object),
+        "node_indices": node_indices,
+        "values": values_by_name,
+    }
+
+
+def compute_scaler_stats(
+    pivoted: dict[str, Any],
+    scaler_source: dict[str, Any],
+) -> tuple[dict[str, dict[str, float]], dict[str, Any]]:
+    source_channels = scaler_source.get("channels")
+    if not isinstance(source_channels, dict):
+        raise ValueError("scaler_train_stats_beijing.json needs a channels object")
+    train_mask = np.asarray(pivoted["split_labels"]) == "train"
+    if not np.any(train_mask):
+        raise ValueError("no training timestamps found")
+
+    stats: dict[str, dict[str, float]] = {}
+    comparisons: dict[str, Any] = {}
+    train_observed = np.asarray(
+        pivoted["values"]["pm25_observed_mask"][train_mask],
+        dtype=np.float64,
+    )
+    train_raw = np.asarray(
+        pivoted["values"]["pm25_raw"][train_mask],
+        dtype=np.float64,
+    )
+    if (
+        not np.isfinite(train_observed).all()
+        or not np.isin(train_observed, (0.0, 1.0)).all()
+    ):
+        raise ValueError("training pm25_observed_mask must contain only 0/1")
+    observed_pm25 = (
+        (train_observed == 1.0) & np.isfinite(train_raw)
+    )
+    if not observed_pm25.any():
+        raise ValueError("no finite observed training PM2.5 values")
+
+    dense_train = np.asarray(
+        pivoted["values"]["pm25_wang_interp"][train_mask],
+        dtype=np.float64,
+    )
+    dense_train = dense_train[np.isfinite(dense_train)]
+    if dense_train.size == 0:
+        raise ValueError("no finite dense training PM2.5 values")
+    dense_mean = float(dense_train.mean())
+    dense_std = float(dense_train.std(ddof=0))
+    dense_reference = source_channels.get("pm25_wang_interp")
+    if isinstance(dense_reference, dict):
+        source_dense_mean = float(dense_reference["mean"])
+        source_dense_std = float(dense_reference["std"])
+        comparisons["pm25_wang_interp_dense_reference"] = {
+            "computed_mean": dense_mean,
+            "source_mean": source_dense_mean,
+            "mean_difference": dense_mean - source_dense_mean,
+            "computed_std": dense_std,
+            "source_std": source_dense_std,
+            "std_difference": dense_std - source_dense_std,
+            "asserted": False,
+        }
+
+    for name in ("pm25_raw", *METEO_CHANNELS):
+        values = np.asarray(
+            pivoted["values"][name][train_mask],
+            dtype=np.float64,
+        ).reshape(-1)
+        finite = np.isfinite(values)
+        if name == "pm25_raw":
+            values = values[observed_pm25.reshape(-1)]
+        else:
+            values = values[finite]
+        if name in METEO_CHANNELS and not finite.all():
+            raise ValueError(f"training meteorology {name} contains NaN or infinity")
+        if values.size == 0:
+            raise ValueError(f"no finite training values for {name}")
+        mean = float(values.mean())
+        std = float(values.std(ddof=0))
+        if not np.isfinite(mean) or not np.isfinite(std) or std <= 0.0:
+            raise ValueError(f"invalid computed training statistics for {name}")
+        if name not in source_channels:
+            raise ValueError(
+                f"scaler_train_stats_beijing.json has no channel {name!r}"
+            )
+        reference = source_channels[name]
+        source_mean = float(reference["mean"])
+        source_std = float(reference["std"])
+        mean_difference = mean - source_mean
+        std_difference = std - source_std
+        mean_matches = bool(
+            np.isclose(mean, source_mean, rtol=1e-6, atol=0.0)
+        )
+        std_matches = bool(np.isclose(std, source_std, rtol=1e-6, atol=0.0))
+        comparisons[name] = {
+            "computed_mean": mean,
+            "source_mean": source_mean,
+            "mean_difference": mean_difference,
+            "computed_std": std,
+            "source_std": source_std,
+            "std_difference": std_difference,
+            "mean_matches_within_1e-6_relative": mean_matches,
+            "std_matches_within_1e-6_relative": std_matches,
+            "asserted": True,
+        }
+        if not mean_matches or not std_matches:
+            raise ValueError(
+                f"{name} training statistics differ from scaler source: "
+                f"mean diff={mean_difference:.12g}, "
+                f"std diff={std_difference:.12g}"
+            )
+        stats[name] = {"mean": mean, "std": std}
+
+    return stats, comparisons
+
+
+def build_beijing_dynamic_graphs(
+    coordinates: np.ndarray,
+    u_wind: np.ndarray,
+    v_wind: np.ndarray,
+) -> np.ndarray:
+    coordinates = np.asarray(coordinates, dtype=np.float64)
+    u = np.asarray(u_wind, dtype=np.float64)
+    v = np.asarray(v_wind, dtype=np.float64)
+    if coordinates.ndim != 2 or coordinates.shape[1] != 2:
+        raise ValueError("coordinates must have shape (N,2)")
+    if u.ndim != 2 or v.shape != u.shape or u.shape[1] != coordinates.shape[0]:
+        raise ValueError("u_wind and v_wind must both have shape (T,N)")
+    if not np.isfinite(u).all() or not np.isfinite(v).all():
+        raise ValueError("raw meteorological u/v wind must be finite")
+
+    bearings = pairwise_bearings(coordinates)
+    no_self_edges = ~np.eye(coordinates.shape[0], dtype=bool)
+    graphs = np.zeros(
+        (u.shape[0], coordinates.shape[0], coordinates.shape[0]),
+        dtype=np.uint8,
+    )
+    for time_index in range(u.shape[0]):
+        active_senders = (u[time_index] != 0.0) | (v[time_index] != 0.0)
+        wind_to = (
+            np.degrees(np.arctan2(u[time_index], v[time_index])) + 360.0
+        ) % 360.0
+        within_cone = circular_angular_difference(
+            bearings,
+            wind_to[:, None],
+        ) <= 90.0
+        graphs[time_index] = (
+            within_cone
+            & no_self_edges
+            & active_senders[:, None]
+        ).astype(np.uint8)
+        np.fill_diagonal(graphs[time_index], 1)
+    return graphs
+
+
+def build_beijing_static_adjacency(
+    coordinates: np.ndarray,
+) -> tuple[np.ndarray, float, float, float]:
+    distances = haversine_km(coordinates)
+    node_count = distances.shape[0]
+    off_diagonal_mask = ~np.eye(node_count, dtype=bool)
+    off_diagonal = distances[off_diagonal_mask]
+    sigma = float(off_diagonal.std(ddof=0))
+    if not np.isfinite(sigma) or sigma <= 0.0:
+        raise ValueError("Beijing station distances must have positive variance")
+    adjacency = np.exp(-np.square(distances) / (sigma * sigma)).astype(np.float32)
+    np.fill_diagonal(adjacency, 1.0)
+    nearest = np.where(off_diagonal_mask, distances, np.inf).min(axis=1)
+    mean_spacing = float(off_diagonal.mean())
+    mean_nearest = float(nearest.mean())
+    return adjacency, sigma, mean_spacing, mean_nearest
+
+
+def _available_runs(available: np.ndarray) -> list[tuple[int, int]]:
+    indices = np.flatnonzero(available)
+    if indices.size == 0:
+        return []
+    boundaries = np.flatnonzero(np.diff(indices) > 1) + 1
+    groups = np.split(indices, boundaries)
+    return [(int(group[0]), int(group[-1]) + 1) for group in groups]
+
+
+def inject_burst_outages(
+    x_features: np.ndarray,
+    m_mask: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    target_missing_share: float = BURST_MISSING_SHARE,
+    mean_run_hours: int = BURST_MEAN_RUN_HOURS,
+    max_run_hours: int = BURST_MAX_RUN_HOURS,
+) -> dict[str, float | int]:
+    """Inject non-overlapping outages into one station's X and input mask."""
+    if x_features.ndim != 3 or x_features.shape[1] != 1 or x_features.shape[2] != 7:
+        raise ValueError("burst injection expects X with shape (T,1,7)")
+    if m_mask.shape != x_features.shape[:2]:
+        raise ValueError("M_mask must match the time and station dimensions of X")
+    if not 0.0 <= target_missing_share <= 1.0:
+        raise ValueError("target_missing_share must be between zero and one")
+    if mean_run_hours < 1 or max_run_hours < 1:
+        raise ValueError("burst run lengths must be positive")
+
+    available = np.asarray(m_mask[:, 0] > 0.0, dtype=bool).copy()
+    total_hours = available.size
+    native_missing_count = int((~available).sum())
+    target_missing_count = int(math.ceil(target_missing_share * total_hours))
+    needed = max(0, target_missing_count - native_missing_count)
+    injected = np.zeros(total_hours, dtype=bool)
+    run_lengths: list[int] = []
+    probability = 1.0 / float(mean_run_hours)
+
+    while needed > 0:
+        drawn_length = min(int(rng.geometric(probability)), max_run_hours)
+        desired_length = min(drawn_length, needed)
+        runs = _available_runs(available)
+        eligible = [
+            (start, end)
+            for start, end in runs
+            if end - start >= desired_length
+        ]
+        actual_length = desired_length
+        if not eligible:
+            longest = max((end - start for start, end in runs), default=0)
+            if longest == 0:
+                raise RuntimeError("not enough observed input cells for burst target")
+            actual_length = min(desired_length, longest)
+            eligible = [
+                (start, end)
+                for start, end in runs
+                if end - start >= actual_length
+            ]
+
+        number_of_starts = sum(
+            end - start - actual_length + 1
+            for start, end in eligible
+        )
+        selected_offset = int(rng.integers(number_of_starts))
+        selected_start = -1
+        for start, end in eligible:
+            choices = end - start - actual_length + 1
+            if selected_offset < choices:
+                selected_start = start + selected_offset
+                break
+            selected_offset -= choices
+        if selected_start < 0:
+            raise RuntimeError("failed to choose a non-overlapping burst interval")
+
+        selected_end = selected_start + actual_length
+        available[selected_start:selected_end] = False
+        injected[selected_start:selected_end] = True
+        needed -= actual_length
+        run_lengths.append(actual_length)
+
+    if np.any(injected & (m_mask[:, 0] <= 0.0)):
+        raise AssertionError("burst injection overlapped a native missing cell")
+    x_features[injected, 0, 0] = 0.0
+    x_features[injected, 0, 6] = 1.0
+    m_mask[:, 0] = available.astype(np.float32)
+
+    achieved_missing_count = int((~available).sum())
+    injected_count = int(injected.sum())
+    return {
+        "native_missing_cells": native_missing_count,
+        "injected_cells": injected_count,
+        "achieved_missing_cells": achieved_missing_count,
+        "native_missing_share": float(native_missing_count / total_hours),
+        "injected_share": float(injected_count / total_hours),
+        "achieved_share": float(achieved_missing_count / total_hours),
+        "number_of_injected_runs": len(run_lengths),
+        "mean_run_length": (
+            float(np.mean(run_lengths)) if run_lengths else 0.0
+        ),
+        "max_run_length": max(run_lengths, default=0),
+    }
+
+
+def _window_mask_count(mask: np.ndarray, starts: np.ndarray) -> int:
+    target_indices = (
+        starts[:, None]
+        + HISTORY_STEPS
+        + np.arange(HORIZON_STEPS, dtype=np.int64)[None, :]
+    )
+    return int(np.asarray(mask)[target_indices].sum())
+
+
+def _make_split_arrays(
+    raw: dict[str, np.ndarray],
+    timestamps: np.ndarray,
+    coordinates: np.ndarray,
+    target_node_mask: np.ndarray,
+    stats: dict[str, dict[str, float]],
+    original_node_indices: np.ndarray,
+    *,
+    split_name: str,
+    split_index: int,
+    burst: bool,
+    seed: int,
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    pm25_dense = np.asarray(raw["pm25_wang_interp"], dtype=np.float64)
+    finite_pm25 = np.isfinite(pm25_dense)
+    if finite_pm25.any():
+        if float(np.nanmax(pm25_dense)) > 1000.0:
+            raise ValueError(f"{split_name} pm25_wang_interp exceeds 1000")
+        if float(np.nanmin(pm25_dense)) < 0.0:
+            raise ValueError(f"{split_name} pm25_wang_interp is below zero")
+    else:
+        raise ValueError(f"{split_name} has no finite dense PM2.5 values")
+
+    pm_mean = stats["pm25_raw"]["mean"]
+    pm_std = stats["pm25_raw"]["std"]
+    pm25_z = np.zeros(pm25_dense.shape, dtype=np.float32)
+    pm25_z[finite_pm25] = (
+        (pm25_dense[finite_pm25] - pm_mean) / pm_std
+    ).astype(np.float32)
+    m_mask = finite_pm25.astype(np.float32)
+
+    standardized_meteo: dict[str, np.ndarray] = {}
+    for name in METEO_CHANNELS:
+        values = np.asarray(raw[name], dtype=np.float64)
+        if not np.isfinite(values).all():
+            raise ValueError(f"{split_name} meteorology {name} contains NaN")
+        standardized_meteo[name] = (
+            (values - stats[name]["mean"]) / stats[name]["std"]
+        ).astype(np.float32)
+
+    x_features = np.zeros(
+        (pm25_dense.shape[0], pm25_dense.shape[1], 7),
+        dtype=np.float32,
+    )
+    x_features[..., 0] = pm25_z
+    for channel_index, name in enumerate(METEO_CHANNELS, start=1):
+        x_features[..., channel_index] = standardized_meteo[name]
+    x_features[..., 6] = 1.0 - m_mask
+    f_meteo = np.stack(
+        [standardized_meteo[name] for name in METEO_CHANNELS],
+        axis=-1,
+    ).astype(np.float32)
+
+    target_nodes = np.asarray(target_node_mask, dtype=bool)
+    target_broadcast = target_nodes[None, :]
+    dense_finite = finite_pm25
+    observed_mask_source = np.asarray(raw["pm25_observed_mask"])
+    if (
+        not np.isfinite(observed_mask_source).all()
+        or not np.isin(observed_mask_source, (0.0, 1.0)).all()
+    ):
+        raise ValueError("pm25_observed_mask must contain only finite 0/1 values")
+    y_target_z = pm25_z.copy()
+    observed_cells = observed_mask_source == 1.0
+    y_mask = (observed_cells & target_broadcast).astype(np.float32)
+    y_mask_dense = (dense_finite & target_broadcast).astype(np.float32)
+    y_mask_allnodes = observed_cells.astype(np.float32)
+
+    per_station_burst: dict[str, Any] = {}
+    for local_index, original_index in enumerate(original_node_indices):
+        native_mask = m_mask[:, local_index] > 0.0
+        if burst:
+            station_rng = np.random.default_rng(
+                np.random.SeedSequence(
+                    [seed, split_index, int(original_index)]
+                )
+            )
+            station_report = inject_burst_outages(
+                x_features[:, local_index:local_index + 1, :],
+                m_mask[:, local_index:local_index + 1],
+                station_rng,
+            )
+            per_station_burst[str(int(original_index))] = station_report
+        else:
+            native_missing = int((~native_mask).sum())
+            total_hours = int(native_mask.size)
+            per_station_burst[str(int(original_index))] = {
+                "native_missing_cells": native_missing,
+                "injected_cells": 0,
+                "achieved_missing_cells": native_missing,
+                "native_missing_share": native_missing / total_hours,
+                "injected_share": 0.0,
+                "achieved_share": native_missing / total_hours,
+                "number_of_injected_runs": 0,
+                "mean_run_length": 0.0,
+                "max_run_length": 0,
+            }
+
+    starts = compute_window_starts(
+        pm25_dense.shape[0],
+        HISTORY_STEPS,
+        HORIZON_STEPS,
+    )
+    for start in starts:
+        if int(start) + HISTORY_STEPS + HORIZON_STEPS > pm25_dense.shape[0]:
+            raise AssertionError(f"{split_name} has a cross-boundary window")
+    graphs = build_beijing_dynamic_graphs(
+        coordinates,
+        np.asarray(raw["u_wind"], dtype=np.float64),
+        np.asarray(raw["v_wind"], dtype=np.float64),
+    )
+    arrays = {
+        "X_features": x_features,
+        "F_meteo": f_meteo,
+        "Y_target_z": y_target_z,
+        "PM25_raw": pm25_dense.astype(np.float32),
+        "M_mask": m_mask,
+        "Y_mask": y_mask,
+        "Y_mask_dense": y_mask_dense,
+        "Y_mask_allnodes": y_mask_allnodes,
+        "Wind_Graphs": graphs.astype(np.uint8, copy=False),
+        "timestamps": np.asarray(timestamps, dtype="datetime64[ns]"),
+        "sample_start_indices": starts.astype(np.int64, copy=False),
+    }
+    if not np.isfinite(arrays["X_features"]).all():
+        raise ValueError(f"{split_name} X_features contains NaN or infinity")
+    finite_target = np.isfinite(arrays["PM25_raw"])
+    if not np.allclose(
+        arrays["Y_target_z"][finite_target].astype(np.float64) * pm_std + pm_mean,
+        arrays["PM25_raw"][finite_target],
+        rtol=1e-5,
+        atol=1e-4,
+    ):
+        raise ValueError(f"{split_name} PM25_raw inverse transform check failed")
+
+    station_total_cells = int(pm25_dense.shape[0] * pm25_dense.shape[1])
+    native_cells = sum(
+        int(item["native_missing_cells"])
+        for item in per_station_burst.values()
+    )
+    injected_cells = sum(
+        int(item["injected_cells"])
+        for item in per_station_burst.values()
+    )
+    achieved_cells = sum(
+        int(item["achieved_missing_cells"])
+        for item in per_station_burst.values()
+    )
+    total_runs = sum(
+        int(item["number_of_injected_runs"])
+        for item in per_station_burst.values()
+    )
+    run_length_sum = sum(
+        float(item["mean_run_length"])
+        * int(item["number_of_injected_runs"])
+        for item in per_station_burst.values()
+    )
+    max_run_length = max(
+        (
+            int(item["max_run_length"])
+            for item in per_station_burst.values()
+        ),
+        default=0,
+    )
+    split_report = {
+        "split_size": int(pm25_dense.shape[0]),
+        "window_count": int(starts.size),
+        "no_window_crosses_split": True,
+        "pm25_wang_interp_max": float(np.nanmax(pm25_dense)),
+        "meteorology_no_nan": True,
+        "native_missing_share": native_cells / station_total_cells,
+        "injected_share": injected_cells / station_total_cells,
+        "achieved_missing_share": achieved_cells / station_total_cells,
+        "number_of_injected_runs": total_runs,
+        "mean_run_length": run_length_sum / total_runs if total_runs else 0.0,
+        "max_run_length": max_run_length,
+        "target_station_observed_share": (
+            _window_mask_count(y_mask, starts)
+            / max(
+                1,
+                int(
+                    starts.size
+                    * HORIZON_STEPS
+                    * np.count_nonzero(target_nodes)
+                ),
+            )
+        ),
+        "burst_per_station": per_station_burst,
+        "mean_edges_per_time_step": float(
+            graphs.sum(axis=(1, 2)).mean()
+        ),
+    }
+    return arrays, split_report
+
+
+def build_variant_arrays(
+    pivoted: dict[str, Any],
+    stations: pd.DataFrame,
+    node_idx_original: np.ndarray,
+    stats: dict[str, dict[str, float]],
+    *,
+    variant_name: str,
+    burst: bool = False,
+    seed: int = RANDOM_SEED,
+) -> dict[str, Any]:
+    ordered_stations = stations.sort_values("node_idx").reset_index(drop=True)
+    all_node_indices = ordered_stations["node_idx"].to_numpy(dtype=np.int64)
+    selected_nodes = np.asarray(node_idx_original, dtype=np.int64)
+    if selected_nodes.ndim != 1 or selected_nodes.size == 0:
+        raise ValueError("node_idx_original must be a non-empty 1-D array")
+    if not set(selected_nodes).issubset(set(all_node_indices)):
+        raise ValueError("subset contains node_idx values absent from stations")
+    if not np.array_equal(selected_nodes, np.sort(selected_nodes)):
+        raise ValueError("subset nodes must retain original node_idx order")
+    column_positions = np.asarray(
+        [int(np.flatnonzero(all_node_indices == node)[0]) for node in selected_nodes],
+        dtype=np.int64,
+    )
+    selected_stations = ordered_stations.iloc[column_positions].reset_index(drop=True)
+    targets = target_station_mask(selected_stations)
+    coordinates = selected_stations[["latitude", "longitude"]].to_numpy(
+        dtype=np.float64
+    )
+    static_adjacency, sigma, mean_spacing, mean_nearest = (
+        build_beijing_static_adjacency(coordinates)
+    )
+
+    labels = np.asarray(pivoted["split_labels"], dtype=object)
+    split_data: dict[str, dict[str, np.ndarray]] = {}
+    split_reports: dict[str, Any] = {}
+    split_sizes: dict[str, int] = {}
+    window_counts: dict[str, int] = {}
+    for split_index, split_name in enumerate(SPLITS):
+        time_indices = np.flatnonzero(labels == split_name)
+        if time_indices.size == 0 or (
+            time_indices.size > 1
+            and not np.all(np.diff(time_indices) == 1)
+        ):
+            raise ValueError(f"{split_name} timestamps are not one contiguous block")
+        raw_split = {
+            name: np.asarray(values[time_indices][:, column_positions])
+            for name, values in pivoted["values"].items()
+        }
+        arrays, split_report = _make_split_arrays(
+            raw_split,
+            pivoted["timestamps"][time_indices],
+            coordinates,
+            targets,
+            stats,
+            selected_nodes,
+            split_name=split_name,
+            split_index=split_index,
+            burst=burst,
+            seed=seed,
+        )
+        split_data[split_name] = arrays
+        split_reports[split_name] = split_report
+        split_sizes[split_name] = int(time_indices.size)
+        window_counts[split_name] = int(arrays["sample_start_indices"].size)
+
+    validation = split_data["validation"]
+    expected_val_cells = _window_mask_count(
+        validation["Y_mask"],
+        validation["sample_start_indices"],
+    )
+    expected_val_cells_dense = _window_mask_count(
+        validation["Y_mask_dense"],
+        validation["sample_start_indices"],
+    )
+    validation_target_cells = int(
+        validation["sample_start_indices"].size
+        * HORIZON_STEPS
+        * np.count_nonzero(targets)
+    )
+    observed_val_share = (
+        expected_val_cells / validation_target_cells
+        if validation_target_cells
+        else 0.0
+    )
+    observed_share_by_split = {
+        split_name: float(
+            split_reports[split_name]["target_station_observed_share"]
+        )
+        for split_name in SPLITS
+    }
+
+    edge_total = sum(
+        int(data["Wind_Graphs"].sum())
+        for data in split_data.values()
+    )
+    step_total = sum(
+        int(data["Wind_Graphs"].shape[0])
+        for data in split_data.values()
+    )
+    native_cells = sum(
+        int(report["native_missing_share"] * report["split_size"] * len(selected_nodes))
+        for report in split_reports.values()
+    )
+    injected_cells = sum(
+        int(report["injected_share"] * report["split_size"] * len(selected_nodes))
+        for report in split_reports.values()
+    )
+    achieved_cells = sum(
+        int(report["achieved_missing_share"] * report["split_size"] * len(selected_nodes))
+        for report in split_reports.values()
+    )
+    all_cells = sum(
+        int(report["split_size"] * len(selected_nodes))
+        for report in split_reports.values()
+    )
+    mean_run_total = sum(
+        float(report["mean_run_length"])
+        * int(report["number_of_injected_runs"])
+        for report in split_reports.values()
+    )
+    all_run_count = sum(
+        int(report["number_of_injected_runs"])
+        for report in split_reports.values()
+    )
+    max_run_length = max(
+        int(report["max_run_length"])
+        for report in split_reports.values()
+    )
+    target_ids = [
+        str(row["station_id"])
+        for _, row in selected_stations.loc[targets].iterrows()
+    ]
+    metadata = {
+        "dataset": "Beijing",
+        "variant": variant_name,
+        "step_hours": STEP_HOURS,
+        "T_in": HISTORY_STEPS,
+        "T_out": HORIZON_STEPS,
+        "N": int(len(selected_nodes)),
+        "in_channels": 7,
+        "meteo_dim": 5,
+        "pm25_channel_index": 0,
+        "mask_channel_index": 6,
+        "mask_is_missing": True,
+        "window_stride": 1,
+        "split_sizes": split_sizes,
+        "window_counts": window_counts,
+        "expected_val_cells": expected_val_cells,
+        "expected_val_cells_dense": expected_val_cells_dense,
+        "observed_share_validation_target_cells": observed_val_share,
+        "target_station_observed_share_by_split": observed_share_by_split,
+        "mean_station_spacing_km": mean_spacing,
+        "mean_nearest_neighbour_km": mean_nearest,
+        "static_sigma_km": sigma,
+        "station_ids": selected_stations["station_id"].astype(str).tolist(),
+        "target_station_ids": target_ids,
+        "channel_order": [
+            "pm25_dense_z",
+            "temp_z",
+            "press_z",
+            "rh_z",
+            "u_wind_z",
+            "v_wind_z",
+            "imputed_flag",
+        ],
+        "meteo_channel_order": list(METEO_CHANNELS),
+        "continuous_storage": True,
+        "window_storage": "none",
+        "wind_graph_storage": "per_time_step_uint8",
+    }
+    aggregate_missing = {
+        "native_missing_share": native_cells / all_cells,
+        "injected_share": injected_cells / all_cells,
+        "achieved_missing_share": achieved_cells / all_cells,
+        "number_of_injected_runs": all_run_count,
+        "mean_run_length": (
+            mean_run_total / all_run_count if all_run_count else 0.0
+        ),
+        "max_run_length": max_run_length,
+    }
+    report = {
+        "variant": variant_name,
+        "burst_variant": burst,
+        "node_idx_original": selected_nodes.tolist(),
+        "target_station_ids": target_ids,
+        "split_checks": split_reports,
+        "missing_shares": aggregate_missing,
+        "mean_edges_per_time_step": edge_total / step_total,
+        "wind_source_note": (
+            "Raw physical-unit u_wind/v_wind from the aligned, gap-filled "
+            "meteorology; 15 donor weather stations serve 34 air-quality "
+            "stations, so neighboring stations often share identical wind series."
+        ),
+    }
+    summary = {
+        "variant": variant_name,
+        "N": int(len(selected_nodes)),
+        "mean_station_spacing_km": mean_spacing,
+        "mean_nearest_neighbour_km": mean_nearest,
+        "window_counts": window_counts,
+        "expected_val_cells": expected_val_cells,
+        "expected_val_cells_dense": expected_val_cells_dense,
+        "target_station_observed_share_by_split": observed_share_by_split,
+        "mean_edges_per_time_step": edge_total / step_total,
+        "missing_shares": aggregate_missing,
+    }
+    return {
+        "split_data": split_data,
+        "metadata": metadata,
+        "build_report": report,
+        "summary": summary,
+        "stations_selected": selected_stations,
+        "node_idx_original": selected_nodes,
+        "eval_node_mask": targets.astype(bool),
+        "static_adj": static_adjacency,
+    }
+
+
+def validate_source(
+    pivoted: dict[str, Any],
+    stations: pd.DataFrame,
+) -> None:
+    if len(pivoted["timestamps"]) != sum(EXPECTED_SPLIT_SIZES.values()):
+        raise ValueError(
+            f"expected 9482 timestamps, found {len(pivoted['timestamps'])}"
+        )
+    for split_name in SPLITS:
+        split_length = int(
+            np.count_nonzero(pivoted["split_labels"] == split_name)
+        )
+        if split_length != EXPECTED_SPLIT_SIZES[split_name]:
+            raise ValueError(
+                f"{split_name} has {split_length} timestamps; "
+                f"expected {EXPECTED_SPLIT_SIZES[split_name]}"
+            )
+        starts = compute_window_starts(
+            split_length,
+            HISTORY_STEPS,
+            HORIZON_STEPS,
+        )
+        if starts.size != EXPECTED_WINDOW_COUNTS[split_name]:
+            raise ValueError(
+                f"{split_name} has {starts.size} windows; "
+                f"expected {EXPECTED_WINDOW_COUNTS[split_name]}"
+            )
+        pm25 = pivoted["values"]["pm25_wang_interp"][
+            pivoted["split_labels"] == split_name
+        ]
+        raw_pm25 = pivoted["values"]["pm25_raw"][
+            pivoted["split_labels"] == split_name
+        ]
+        observed_mask = pivoted["values"]["pm25_observed_mask"][
+            pivoted["split_labels"] == split_name
+        ]
+        if (
+            not np.isfinite(observed_mask).all()
+            or not np.isin(observed_mask, (0.0, 1.0)).all()
+        ):
+            raise ValueError(
+                f"{split_name} pm25_observed_mask must contain only 0/1"
+            )
+        if np.any((observed_mask == 1.0) & ~np.isfinite(raw_pm25)):
+            raise ValueError(
+                f"{split_name} has observed PM2.5 cells with non-finite pm25_raw"
+            )
+        if not np.isfinite(pm25).any():
+            raise ValueError(f"{split_name} has no finite pm25_wang_interp")
+        if float(np.nanmax(pm25)) > 1000.0:
+            raise ValueError(f"{split_name} pm25_wang_interp exceeds 1000")
+        if float(np.nanmin(pm25)) < 0.0:
+            raise ValueError(f"{split_name} pm25_wang_interp is below zero")
+        for name in METEO_CHANNELS:
+            values = pivoted["values"][name][
+                pivoted["split_labels"] == split_name
+            ]
+            if not np.isfinite(values).all():
+                raise ValueError(f"{split_name} meteorology {name} contains NaN")
+    if len(stations) != 34:
+        raise ValueError(f"expected 34 stations, found {len(stations)}")
+
+
+def _scaler_output(stats: dict[str, dict[str, float]]) -> dict[str, Any]:
+    return {
+        "target_transform": "zscore",
+        "mean": stats["pm25_raw"]["mean"],
+        "std": stats["pm25_raw"]["std"],
+        "per_channel": {
+            name: {"mean": values["mean"], "std": values["std"]}
+            for name, values in stats.items()
+        },
+        "source": "scaler_train_stats_beijing.json, cross-checked from train",
+    }
+
+
+def _write_variant(
+    output_dir: Path,
+    prepared: dict[str, Any],
+    scaler_stats: dict[str, Any],
+    scaler_comparison: dict[str, Any],
+) -> None:
+    output_dir.mkdir(parents=False, exist_ok=False)
+    prepared["stations_selected"].to_csv(
+        output_dir / "stations_selected.csv",
+        index=False,
+    )
+    np.save(
+        output_dir / "node_idx_original.npy",
+        prepared["node_idx_original"].astype(np.int64),
+    )
+    np.save(output_dir / "static_adj.npy", prepared["static_adj"])
+    np.save(
+        output_dir / "eval_node_mask.npy",
+        prepared["eval_node_mask"].astype(bool),
+    )
+    (output_dir / "metadata.json").write_text(
+        json.dumps(
+            prepared["metadata"],
+            indent=2,
+            sort_keys=True,
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (output_dir / "scaler_stats.json").write_text(
+        json.dumps(scaler_stats, indent=2, sort_keys=True, allow_nan=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    build_report = dict(prepared["build_report"])
+    build_report["scaler_cross_check"] = scaler_comparison
+    (output_dir / "build_report.json").write_text(
+        json.dumps(
+            build_report,
+            indent=2,
+            sort_keys=True,
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    for split_name, arrays in prepared["split_data"].items():
+        split_dir = output_dir / split_name
+        split_dir.mkdir()
+        for name, values in arrays.items():
+            np.save(split_dir / f"{name}.npy", values, allow_pickle=False)
+
+
+def build_beijing(
+    input_dir: Path,
+    output_root: Path,
+) -> dict[str, Any]:
+    input_dir = Path(input_dir)
+    output_root = Path(output_root)
+    required_inputs = (
+        input_dir / "beijing_34_aligned.parquet",
+        input_dir / "stations_beijing.csv",
+        input_dir / "scaler_train_stats_beijing.json",
+        input_dir / "HANDOFF_BEIJING.md",
+    )
+    missing_inputs = [str(path) for path in required_inputs if not path.is_file()]
+    if missing_inputs:
+        raise FileNotFoundError("Missing Beijing inputs: " + ", ".join(missing_inputs))
+
+    output_names = [definition[0] for definition in VARIANT_DEFINITIONS]
+    summary_path = output_root / "beijing_build_summary.json"
+    existing_outputs = [
+        output_root / name
+        for name in output_names
+        if (output_root / name).exists()
+    ]
+    if summary_path.exists():
+        existing_outputs.append(summary_path)
+    if existing_outputs:
+        raise FileExistsError(
+            "Refusing to overwrite Beijing outputs: "
+            + ", ".join(str(path) for path in existing_outputs)
+        )
+
+    stations = pd.read_csv(required_inputs[1]).sort_values(
+        "node_idx"
+    ).reset_index(drop=True)
+    aligned_frame = pd.read_parquet(required_inputs[0])
+    scaler_source = json.loads(required_inputs[2].read_text(encoding="utf-8-sig"))
+    if not isinstance(scaler_source, dict):
+        raise ValueError("scaler_train_stats_beijing.json must be a JSON object")
+    pivoted = pivot_beijing_frame(aligned_frame, stations)
+    validate_source(pivoted, stations)
+    stats, scaler_comparison = compute_scaler_stats(pivoted, scaler_source)
+    for channel, comparison in scaler_comparison.items():
+        _log = (
+            f"scaler {channel}: mean_diff={comparison['mean_difference']:.12g} "
+            f"std_diff={comparison['std_difference']:.12g}"
+        )
+        print(_log, flush=True)
+
+    subsets = make_station_subsets(stations)
+    names = {name: subset for name, subset in subsets.items()}
+    if not (
+        set(names["N05"]).issubset(names["N10"])
+        and set(names["N10"]).issubset(names["N17"])
+        and set(names["N17"]).issubset(names["N34"])
+    ):
+        raise AssertionError("station subset nesting check failed")
+    output_root.mkdir(parents=True, exist_ok=True)
+
+    summary_rows: list[dict[str, Any]] = []
+    target_reference: list[str] | None = None
+    expected_cells_reference: int | None = None
+    expected_dense_reference: int | None = None
+    for variant_name, subset_name, burst in VARIANT_DEFINITIONS:
+        prepared = build_variant_arrays(
+            pivoted,
+            stations,
+            subsets[subset_name],
+            stats,
+            variant_name=variant_name,
+            burst=burst,
+        )
+        metadata = prepared["metadata"]
+        target_ids = metadata["target_station_ids"]
+        if target_reference is None:
+            target_reference = target_ids
+            expected_cells_reference = int(metadata["expected_val_cells"])
+            expected_dense_reference = int(metadata["expected_val_cells_dense"])
+        if target_ids != target_reference:
+            raise AssertionError(
+                f"{variant_name} does not preserve the same target stations"
+            )
+        if int(metadata["expected_val_cells"]) != expected_cells_reference:
+            raise AssertionError(
+                f"{variant_name} expected_val_cells differs across variants"
+            )
+        if int(metadata["expected_val_cells_dense"]) != expected_dense_reference:
+            raise AssertionError(
+                f"{variant_name} expected_val_cells_dense differs across variants"
+            )
+        _write_variant(
+            output_root / variant_name,
+            prepared,
+            _scaler_output(stats),
+            scaler_comparison,
+        )
+        summary_rows.append(prepared["summary"])
+        print(f"built {variant_name}", flush=True)
+
+    summary = {
+        "table": summary_rows,
+        "cross_variant_checks": {
+            "same_five_target_stations": True,
+            "expected_val_cells_identical": True,
+            "expected_val_cells_dense_identical": True,
+            "nested_subsets": True,
+        },
+        "scaler_cross_check": scaler_comparison,
+        "wind_source_note": (
+            "Raw physical-unit u_wind/v_wind from the aligned, gap-filled "
+            "meteorology; 15 donor weather stations serve 34 air-quality "
+            "stations, so neighboring stations often share identical wind series."
+        ),
+    }
+    summary_path.write_text(
+        json.dumps(summary, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    return summary
+
+
+######## tests\data_e\test_beijing_build.py ########
+import unittest
+
+import numpy as np
+import pandas as pd
+
+from src.data_e.beijing_build import (
+    build_beijing_dynamic_graphs,
+    build_variant_arrays,
+    inject_burst_outages,
+    make_station_subsets,
+    pivot_beijing_frame,
+)
+
+
+def _synthetic_beijing_inputs():
+    station_count = 34
+    stations = pd.DataFrame(
+        {
+            "node_idx": np.arange(station_count),
+            "station_id": [f"station_{i}" for i in range(station_count)],
+            "station_key": [
+                "beibuxinqu",
+                "mentougou",
+                "pinggu",
+                "tiantan",
+                "yungang",
+            ]
+            + [f"other_{i}" for i in range(station_count - 5)],
+            "is_target": [True] * 5 + [False] * (station_count - 5),
+            "latitude": 39.0 + np.arange(station_count) * 0.01,
+            "longitude": 115.0 + np.arange(station_count) * 0.01,
+        }
+    )
+    split_labels = np.repeat(
+        np.array(["train", "validation", "test"]),
+        48,
+    )
+    timestamps = np.arange(split_labels.size).astype("datetime64[h]")
+    time_values = np.arange(split_labels.size, dtype=np.float64)[:, None]
+    node_values = np.arange(station_count, dtype=np.float64)[None, :]
+    dense = 30.0 + time_values * 0.1 + node_values * 0.2
+    dense[(np.arange(split_labels.size)[:, None] + node_values.astype(int)) % 17 == 0] = np.nan
+    observed = np.isfinite(dense) & (
+        (np.arange(split_labels.size)[:, None] + node_values.astype(int)) % 3 != 0
+    )
+    raw_observed = np.where(observed, dense, np.nan)
+    meteo = {
+        name: (time_values * (index + 1) * 0.01 + node_values * 0.03)
+        for index, name in enumerate(("temp", "press", "rh", "u_wind", "v_wind"))
+    }
+    values = {
+        "pm25_wang_interp": dense,
+        "pm25_raw": raw_observed,
+        "pm25_observed_mask": observed.astype(np.float64),
+        **meteo,
+    }
+    pivoted = {
+        "timestamps": timestamps,
+        "split_labels": split_labels,
+        "node_indices": np.arange(station_count),
+        "values": values,
+    }
+    stats = {
+        "pm25_raw": {"mean": 30.0, "std": 10.0},
+        **{
+            name: {"mean": 0.0, "std": 1.0}
+            for name in ("temp", "press", "rh", "u_wind", "v_wind")
+        },
+    }
+    return stations, pivoted, stats
+
+
+def _synthetic_split_frame(split_order, *, categorical=False):
+    timestamps = pd.date_range(
+        "2020-01-01",
+        periods=len(split_order),
+        freq="h",
+        tz="UTC",
+    )
+    rows = []
+    for timestamp, split in zip(timestamps, split_order):
+        for node_idx in range(2):
+            row = {
+                "timestamp_utc": timestamp,
+                "node_idx": np.int16(node_idx),
+                "split": split,
+            }
+            row.update(
+                {
+                    name: float(timestamp.hour + node_idx)
+                    for name in (
+                        "pm25_wang_interp",
+                        "pm25_raw",
+                        "pm25_observed_mask",
+                        "temp",
+                        "press",
+                        "rh",
+                        "u_wind",
+                        "v_wind",
+                    )
+                }
+            )
+            rows.append(row)
+    frame = pd.DataFrame(rows)
+    if categorical:
+        frame["split"] = pd.Categorical(
+            frame["split"],
+            categories=["train", "validation", "test"],
+        )
+    stations = pd.DataFrame({"node_idx": np.array([0, 1], dtype=np.int16)})
+    return frame, stations
+
+
+class TestBeijingBuild(unittest.TestCase):
+    def test_pivot_accepts_ordered_split_blocks(self):
+        expected = ["train", "validation", "test"]
+        frame, stations = _synthetic_split_frame(expected)
+
+        result = pivot_beijing_frame(frame, stations)
+
+
+
+######## diag_e_beijing2.py ########
+import numpy as np
+import pandas as pd
+from pathlib import Path
+
+root = Path("data_e/data_beijing/external/beijing")
+df = pd.read_parquet(root / "beijing_34_aligned.parquet")
+print("shape:", df.shape)
+print("dtypes:", {c: str(df[c].dtype) for c in ["timestamp_utc", "node_idx", "split"]})
+print("split values:", df["split"].value_counts(dropna=False).to_dict())
+print("unique timestamps:", df["timestamp_utc"].nunique(), "| unique nodes:", df["node_idx"].nunique())
+print("duplicate (timestamp, node):", int(df.duplicated(["timestamp_utc", "node_idx"]).sum()))
+print("row order is time-major:", bool(df["timestamp_utc"].is_monotonic_increasing))
+
+per_t = df.groupby("timestamp_utc")["split"].nunique()
+print("timestamps with more than one split label:", int((per_t > 1).sum()))
+
+s = df.groupby("timestamp_utc")["split"].first().sort_index()
+runs = (s != s.shift()).cumsum()
+print("\nsplit runs along time (label, first, last, hours):")
+for _, g in s.groupby(runs):
+    print("  ", g.iloc[0], "|", g.index[0], "|", g.index[-1], "|", len(g))
+
+steps = s.index.to_series().diff().dropna().value_counts()
+print("\ntime step sizes:", steps.to_dict())
+print("expected from handoff: train 6637, validation 1422, test 1423; train ends 2017-10-05 02:00 UTC")
+
+st = pd.read_csv(root / "stations_beijing.csv")
+print("\nstation node_idx in stations csv matches parquet:",
+      sorted(st["node_idx"]) == sorted(df["node_idx"].unique()))
+
+
+######## HANDOFF_BEIJING.md ########
+# HANDOFF_BEIJING - KDD Cup 2018 Beijing, 34 stations (for Person 3)
+
+Generated by `02_beijing_wang_upgrade.ipynb` (upgrade of the Dataset E notebook). Every figure below was computed from the exported files.
+
+## 1. Files
+| File | Content |
+|---|---|
+| `beijing_34_aligned.parquet` | long format, one row per (hour, station): 9482 hours x 34 stations = 322388 rows, sorted time-major |
+| `scaler_train_stats_beijing.json` | mean/std per channel fitted on the `train` split only |
+| `stations_beijing.csv` | `node_idx` 0..33, `station_id`, `station_key`, `latitude`, `longitude`, `station_type`, `is_target`, `is_eval_target` (identical alias), `sparse_node_idx`, `weather_station`, `weather_distance_km` |
+
+Pivot to (T, N) with `df.pivot(index="timestamp_utc", columns="node_idx", values="pm25_raw")`.
+
+## 2. Stations
+* **34 stations retained**, in the node order of `stations_beijing.csv`.
+* **Excluded 35th KDD station: `zhiwuyuan_aq`** (latitude 40.0020, longitude 116.2070): **the data does NOT show severe missingness for it (67.9% coverage)** - the reason given for the exclusion is not supported by the measured coverage; re-check before citing it; it has 6434 valid PM2.5 hours on the same grid.
+* **`is_target == True` on exactly 5 stations** (the original `E_sparse` selection, seed 42, pinned): `beibuxinqu`, `mentougou`, `pinggu`, `tiantan`, `yungang`. The other 29 are `False`.
+* `station_type` is **unknown** for every station: the KDD station table used here has no type column, and nothing was invented.
+* Station geometry: mean pairwise distance all 34 = 43.65 km, 5 targets = 46.13 km; mean nearest-neighbour distance 9.30 km vs 26.58 km.
+
+## 3. Time grid and timezone
+* Contiguous hourly grid, 2017-01-01 14:00:00 to 2018-01-31 15:00:00 **UTC** (KDD `utc_time`), zero duplicate (timestamp, station) rows.
+* `timestamp_utc` is tz-aware UTC. `timestamp_local` is the same instant in `Asia/Shanghai` (UTC+8) for diurnal features.
+* `split` column = the chronological 70/15/15 split of the original notebook (`train` 6637 h, `validation` 1422 h, `test` 1423 h). **All interpolation below is done inside one split at a time**, so no value is ever built from data across a split boundary.
+
+## 4. Columns
+| Column | Meaning |
+|---|---|
+| `pm25_raw` | observed PM2.5 in ug/m3, `NaN` where missing. **No IQR clipping, no log1p, no normalisation.** Only values outside [0, 1000] were set to NaN (cell 6), so max <= 1000. |
+| `pm25_observed_mask` | 1.0 where `pm25_raw` is a genuine observation, 0.0 where it is missing (whether it was filled or left unfilled). Unfilled cells are the ones with `mask == 0` **and** `pm25_wang_interp` NaN. **Passive diagnostic metadata only - not used to filter the primary evaluation metrics.** |
+| `pm25_wang_interp` | the **gap-capped PM2.5 sequence**: equals `pm25_raw` wherever observed, filled for interior gaps <= 24 h (section 7), and **NaN** for gaps > 24 h and leading/trailing gaps. All values are in [0, 1000]. Use it for the model inputs `X` and the target `Y`, restricted to finite cells. |
+| `u_wind`, `v_wind` | ERA5-convention wind vector in m/s (+u east, +v north), gap-filled (section 6). |
+| `temp` (degC), `rh` (%), `press` (hPa) | gap-filled meteorology from the nearest observed KDD weather station. |
+| `u_wind_raw`, `v_wind_raw`, `temp_raw`, `rh_raw`, `press_raw` | the same variables before gap-filling (`NaN` where missing). |
+
+## 5. Sentinel cleanup
+KDD marks missing/undefined values with `999017` (and sometimes `999999`). Raw-file counts before cleaning:
+
+| file | column | n_999017 | n_999999 | n_ge_999000 |
+|---|---|---|---|---|
+| beijing_17_18_meo.csv | temperature | 0 | 4 | 4 |
+| beijing_17_18_meo.csv | pressure | 0 | 4 | 4 |
+| beijing_17_18_meo.csv | humidity | 0 | 48 | 48 |
+| beijing_17_18_meo.csv | wind_direction | 5564 | 15 | 5579 |
+| beijing_17_18_meo.csv | wind_speed | 0 | 15 | 15 |
+
+After cleaning, **no value >= 999000 exists in any numeric output column** (verified from the written parquet). Pressure values outside 700-1100 hPa were also set to NaN (4 rows, includes sentinels). Wind speed is converted km/h -> m/s (divide by 3.6).
+
+## 6. Wind convention and sign check
+* KDD `wind_direction` is the meteorological direction the wind blows **from** (0 = N, 90 = E). Conversion: `u = -ws*sin(theta)`, `v = -ws*cos(theta)`, with `ws` in m/s. So wind from the east gives u < 0, wind from the north gives v < 0, wind from the west gives u > 0 (standard ERA5 signs).
+* Verified by unit tests (cell 22) and by a round-trip on the exported data: direction recovered from (u, v) matches the KDD direction to within 0.001 degrees on all valid observations, and |(u, v)| equals the m/s speed.
+* **Calm hours** (`wind_speed == 0`, 2.0% of valid speed readings) have undefined direction; they are stored as u = v = 0 instead of NaN.
+* u and v are interpolated as **Cartesian components** (never the angle), so there is no wrap-around problem.
+* **Source of wind: nearest observed KDD meteorological station, NOT ERA5 reanalysis.** Matching distance: mean 7.8 km, max 27.1 km; 15 distinct weather stations serve the 34 air-quality stations, so **neighbouring stations often share an identical wind series**. This matters for any dynamic wind graph (stations with the same donor have the same wind direction).
+
+## 7. Interpolation (PM2.5: gap-capped, bounded, clipped)
+* **Why it changed:** the earlier export ran an unconstrained global cubic spline across 1,700-2,100 h sensor blackouts (`dongsihuan`, `nansanhuan`, `liulihe`, `yungang`). Fills overshot to 7,943 ug/m3 (5,622 cells > 1,000 ug/m3) and inflated the train Z-score std to 744.24, against 72.93 on observed values.
+* **Rule now applied to PM2.5** (inside one split, one station at a time): interior gaps **<= 3 h linear**; interior gaps **4-24 h** bounded, shape-preserving interpolation (`PchipInterpolator`: inside a gap the values stay between the two bracketing observations, so it cannot overshoot); gaps **> 24 h are left NaN**. Leading/trailing gaps of a split cannot be interpolated and are also left NaN (no nearest-value extrapolation for PM2.5).
+* **Hard clip:** every interpolated value is clipped to [0, 1000] ug/m3; observed values are never modified. The export asserts `max(PM2.5) <= 1000.0` for `pm25_wang_interp` and `pm25_raw` in each split and overall. Filled cells clipped at 0 / at 1000: 0 / 0.
+* **All 34 stations are kept.** Stations with long blackouts simply carry NaN in `pm25_wang_interp` there; check `cells_unfilled` below.
+* **Unfilled cells:** 24254 of 322388 station-hours (7.52%); per split: train 10.58%, validation 0.63%, test 0.18%. **Downstream code must mask these** (train/score only where `pm25_wang_interp` is finite), and must not zero-fill them without a missingness channel.
+* **Scaler:** train mean/std of `pm25_wang_interp` are computed on non-NaN train cells only: mean 63.39, std 72.41 (observed-only std 72.93).
+* **Look-ahead warning:** any interpolation uses the valid value AFTER a gap. For a history window that ends inside or just before a gap, the filled input values therefore contain information from the forecast period. **Filled target hours are not independent observations**; `pm25_observed_mask` lets anyone report observed-only metrics as a diagnostic.
+* Meteorology (not part of this fix) keeps the previous rule: interior gaps <= 3 h linear, longer gaps global cubic spline, edge gaps nearest value (rh additionally clipped to [0, 100]).
+* `filled_above_obs_max` in the table below counts filled hours above that station's own observed maximum; it should be 0 everywhere.
+
+Meteorology gap filling (previous rule, unchanged):
+
+| variable | cells_filled_linear | cells_filled_long | cells_filled_edge |
+|---|---|---|---|
+| u_wind | 7585 | 605 | 23734 |
+| v_wind | 7585 | 605 | 23734 |
+| temp | 143 | 0 | 23732 |
+| rh | 143 | 44 | 23732 |
+| press | 143 | 0 | 23732 |
+
+## 8. Missingness
+Overall PM2.5 not observed: **13.66%** of 322388 station-hours; per split: train 17.88%, validation 4.19%, test 3.45%. Of these, the cells still NaN in `pm25_wang_interp` are listed in section 7; the rest are interpolated. Gaps are native KDD gaps only ( the artificial 16.2% Karachi-style lesion of the original `KDD_Sparse` is **not** applied here).
+All gap runs (all stations): n = 8285, median 1 h, mean 5.3 h, p90 6 h, max 2148 h; share of runs <= 3 h = 83.2%.
+
+| station | is_target | first_valid | last_valid | missing_pct | n_gaps | gaps_1_3h | gaps_4_24h | gaps_gt_24h | longest_gap_h | cells_linear | cells_bounded | cells_unfilled | filled_above_obs_max | clipped_at_0 | clipped_at_1000 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| aotizhongxin | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 10.198 | 189 | 153 | 32 | 4 | 246 | 236 | 235 | 496 | 0 | 0 | 0 |
+| badaling | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 10.979 | 224 | 187 | 32 | 5 | 246 | 271 | 246 | 524 | 0 | 0 | 0 |
+| beibuxinqu | True | 2017-01-01 14:00 | 2018-01-31 15:00 | 13.510 | 284 | 234 | 44 | 6 | 247 | 327 | 410 | 544 | 0 | 0 | 0 |
+| daxing | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.633 | 296 | 260 | 32 | 4 | 246 | 353 | 255 | 495 | 0 | 0 | 0 |
+| dingling | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 9.133 | 162 | 128 | 31 | 3 | 246 | 199 | 216 | 451 | 0 | 0 | 0 |
+| donggaocun | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 15.155 | 268 | 209 | 50 | 9 | 246 | 318 | 364 | 755 | 0 | 0 | 0 |
+| dongsi | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.031 | 265 | 229 | 32 | 4 | 246 | 319 | 240 | 487 | 0 | 0 | 0 |
+| dongsihuan | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 30.046 | 303 | 273 | 27 | 3 | 1981 | 388 | 195 | 2266 | 0 | 0 | 0 |
+| fangshan | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 10.726 | 251 | 215 | 33 | 3 | 246 | 310 | 256 | 451 | 0 | 0 | 0 |
+| fengtaihuayuan | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.147 | 221 | 183 | 34 | 4 | 246 | 272 | 283 | 502 | 0 | 0 | 0 |
+| guanyuan | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.432 | 196 | 146 | 47 | 3 | 246 | 225 | 408 | 451 | 0 | 0 | 0 |
+| gucheng | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 10.641 | 218 | 179 | 35 | 4 | 246 | 264 | 253 | 492 | 0 | 0 | 0 |
+| huairou | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.495 | 263 | 217 | 42 | 4 | 248 | 295 | 310 | 485 | 0 | 0 | 0 |
+| liulihe | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 32.324 | 255 | 217 | 33 | 5 | 2148 | 299 | 267 | 2499 | 0 | 0 | 0 |
+| mentougou | True | 2017-01-01 14:00 | 2018-01-31 15:00 | 10.262 | 209 | 176 | 29 | 4 | 246 | 263 | 230 | 480 | 0 | 0 | 0 |
+| miyun | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 10.884 | 179 | 141 | 33 | 5 | 246 | 222 | 299 | 511 | 0 | 0 | 0 |
+| miyunshuiku | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 15.651 | 245 | 193 | 45 | 7 | 268 | 289 | 368 | 827 | 0 | 0 | 0 |
+| nansanhuan | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 31.966 | 260 | 209 | 44 | 7 | 1723 | 322 | 314 | 2395 | 0 | 0 | 0 |
+| nongzhanguan | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 12.033 | 347 | 312 | 31 | 4 | 246 | 406 | 232 | 503 | 0 | 0 | 0 |
+| pingchang | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.084 | 263 | 224 | 35 | 4 | 246 | 300 | 275 | 476 | 0 | 0 | 0 |
+| pinggu | True | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.242 | 243 | 205 | 34 | 4 | 246 | 298 | 269 | 499 | 0 | 0 | 0 |
+| qianmen | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.812 | 287 | 240 | 43 | 4 | 246 | 349 | 288 | 483 | 0 | 0 | 0 |
+| shunyi | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 9.935 | 195 | 160 | 32 | 3 | 246 | 238 | 253 | 451 | 0 | 0 | 0 |
+| tiantan | True | 2017-01-01 14:00 | 2018-01-31 15:00 | 10.810 | 208 | 166 | 39 | 3 | 246 | 255 | 318 | 452 | 0 | 0 | 0 |
+| tongzhou | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 21.019 | 236 | 195 | 35 | 6 | 878 | 286 | 275 | 1432 | 0 | 0 | 0 |
+| wanliu | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 9.987 | 176 | 141 | 32 | 3 | 246 | 218 | 278 | 451 | 0 | 0 | 0 |
+| wanshouxigong | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 12.634 | 336 | 296 | 37 | 3 | 248 | 395 | 350 | 453 | 0 | 0 | 0 |
+| xizhimenbei | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 13.120 | 274 | 209 | 61 | 4 | 246 | 318 | 447 | 479 | 0 | 0 | 0 |
+| yanqin | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.527 | 186 | 150 | 29 | 7 | 246 | 234 | 216 | 643 | 0 | 0 | 0 |
+| yizhuang | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 10.757 | 182 | 141 | 37 | 4 | 246 | 227 | 300 | 493 | 0 | 0 | 0 |
+| yongdingmennei | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 12.613 | 332 | 290 | 38 | 4 | 246 | 399 | 305 | 492 | 0 | 0 | 0 |
+| yongledian | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.865 | 249 | 221 | 26 | 2 | 441 | 306 | 210 | 609 | 0 | 0 | 0 |
+| yufa | False | 2017-01-01 14:00 | 2018-01-31 15:00 | 14.512 | 234 | 181 | 46 | 7 | 246 | 279 | 408 | 689 | 0 | 0 | 0 |
+| yungang | True | 2017-01-01 14:00 | 2018-01-31 15:00 | 11.432 | 249 | 210 | 33 | 6 | 246 | 307 | 239 | 538 | 0 | 0 | 0 |
+
+## 9. Notes for Person 3 (guardrails)
+* **Evaluation:** RMSE, MAE and the spatial/temporal R2 are computed over all test timestamps where `pm25_wang_interp` is finite, against that series (PM2.5-GNN parity). Cells that are NaN (gaps > 24 h) are excluded from loss and metrics. `pm25_observed_mask` is diagnostic only.
+* **Spatial ladder and bursts are NOT in this file.** The `34 -> 17 -> 10 -> 5` subsets and the 16.2% burst mask are applied downstream; every subset must contain the 5 `is_target` stations.
+* **Burst masks go on the input window `X` only**, together with a binary missingness-mask channel (or causal forward-fill / zero-fill). Score against `Y` from this file (finite cells only). **Never run the non-causal cubic spline across injected burst gaps** - future target values would leak into `X`.
+* **Scalers:** `scaler_train_stats_beijing.json` holds mean/std fitted on the `train` split only (2017-01-01 14:00 to 2017-10-05 02:00); apply these fixed statistics to validation and test. PM2.5 train mean 63.39, std 72.41 (non-NaN cells).
+* **Axes:** coordinates are in explicit `latitude`, `longitude` columns; do not rely on column position.
+* Build history windows inside one split only (the `split` column); never let a window cross a split boundary.
+
+
+######## scaler_train_stats_beijing.json ########
+{
+  "fit_on": "split == 'train'",
+  "train_start": "2017-01-01 14:00:00+00:00",
+  "train_end": "2017-10-05 02:00:00+00:00",
+  "n_train_hours": 6637,
+  "channels": {
+    "pm25_wang_interp": {
+      "mean": 63.39192504664399,
+      "std": 72.40719052726213,
+      "n": 201792
+    },
+    "pm25_raw": {
+      "mean": 64.13488864064414,
+      "std": 72.93151007381798,
+      "n": 185301
+    },
+    "u_wind": {
+      "mean": 0.05261303987634526,
+      "std": 0.39933869511810416,
+      "n": 225658
+    },
+    "v_wind": {
+      "mean": 0.04524899058578614,
+      "std": 0.4591903381145836,
+      "n": 225658
+    },
+    "temp": {
+      "mean": 16.42452693875419,
+      "std": 11.5011111921739,
+      "n": 225658
+    },
+    "rh": {
+      "mean": 48.58917172029976,
+      "std": 26.426788295691765,
+      "n": 225658
+    },
+    "press": {
+      "mean": 1005.902603765965,
+      "std": 15.78619638154502,
+      "n": 225658
+    }
+  },
+  "pm25_std_ratio_interp_over_observed": 0.9928107954157929,
+  "note": "pm25_wang_interp = gap-capped dense series (NaN where unobserved and not fillable: gaps > 24 h or edge gaps; statistics use non-NaN cells only); pm25_raw = observed-only statistics, for reference. Pure z-score, no log1p."
+}
+
+
+######## stations_beijing.csv ########
+node_idx,station_id,station_key,latitude,longitude,station_type,is_target,is_eval_target,sparse_node_idx,weather_station,weather_distance_km
+0,aotizhongxin_aq,aotizhongxin,39.982,116.397,unknown,False,False,-1,hadian_meo,9.09
+1,badaling_aq,badaling,40.365,115.988,unknown,False,False,-1,yanqing_meo,9.53
+2,beibuxinqu_aq,beibuxinqu,40.09,116.174,unknown,True,True,0,hadian_meo,15.16
+3,daxing_aq,daxing,39.718,116.404,unknown,False,False,-1,daxing_meo,4.24
+4,dingling_aq,dingling,40.292,116.22,unknown,False,False,-1,pingchang_meo,7.67
+5,donggaocun_aq,donggaocun,40.1,117.12,unknown,False,False,-1,pinggu_meo,7.72
+6,dongsi_aq,dongsi,39.929,116.417,unknown,False,False,-1,chaoyang_meo,7.61
+7,dongsihuan_aq,dongsihuan,39.939,116.483,unknown,False,False,-1,chaoyang_meo,2.14
+8,fangshan_aq,fangshan,39.742,116.136,unknown,False,False,-1,fangshan_meo,6.05
+9,fengtaihuayuan_aq,fengtaihuayuan,39.863,116.279,unknown,False,False,-1,fengtai_meo,2.99
+10,guanyuan_aq,guanyuan,39.929,116.339,unknown,False,False,-1,hadian_meo,7.65
+11,gucheng_aq,gucheng,39.914,116.184,unknown,False,False,-1,shijingshan_meo,3.65
+12,huairou_aq,huairou,40.328,116.628,unknown,False,False,-1,huairou_meo,3.31
+13,liulihe_aq,liulihe,39.58,116.0,unknown,False,False,-1,fangshan_meo,27.15
+14,mentougou_aq,mentougou,39.937,116.106,unknown,True,True,1,mentougou_meo,6.96
+15,miyun_aq,miyun,40.37,116.832,unknown,False,False,-1,miyun_meo,2.85
+16,miyunshuiku_aq,miyunshuiku,40.499,116.911,unknown,False,False,-1,miyun_meo,14.08
+17,nansanhuan_aq,nansanhuan,39.856,116.368,unknown,False,False,-1,beijing_meo,10.29
+18,nongzhanguan_aq,nongzhanguan,39.937,116.461,unknown,False,False,-1,chaoyang_meo,3.81
+19,pingchang_aq,pingchang,40.216,116.23,unknown,False,False,-1,pingchang_meo,1.76
+20,pinggu_aq,pinggu,40.143,117.1,unknown,True,True,2,pinggu_meo,3.31
+21,qianmen_aq,qianmen,39.899,116.395,unknown,False,False,-1,chaoyang_meo,10.81
+22,shunyi_aq,shunyi,40.127,116.655,unknown,False,False,-1,shunyi_meo,3.38
+23,tiantan_aq,tiantan,39.886,116.407,unknown,True,True,3,beijing_meo,10.36
+24,tongzhou_aq,tongzhou,39.886,116.663,unknown,False,False,-1,tongzhou_meo,9.07
+25,wanliu_aq,wanliu,39.987,116.287,unknown,False,False,-1,hadian_meo,0.3
+26,wanshouxigong_aq,wanshouxigong,39.878,116.352,unknown,False,False,-1,fengtai_meo,9.15
+27,xizhimenbei_aq,xizhimenbei,39.954,116.349,unknown,False,False,-1,hadian_meo,6.18
+28,yanqin_aq,yanqin,40.453,115.972,unknown,False,False,-1,yanqing_meo,0.47
+29,yizhuang_aq,yizhuang,39.795,116.506,unknown,False,False,-1,beijing_meo,3.36
+30,yongdingmennei_aq,yongdingmennei,39.876,116.394,unknown,False,False,-1,beijing_meo,10.09
+31,yongledian_aq,yongledian,39.712,116.783,unknown,False,False,-1,tongzhou_meo,15.23
+32,yufa_aq,yufa,39.52,116.3,unknown,False,False,-1,daxing_meo,22.57
+33,yungang_aq,yungang,39.824,116.146,unknown,True,True,4,fangshan_meo,7.0
+
+
+######## build reports ########
+--- beijing_N05
+## build_report.json
+{
+  "burst_variant": false,
+  "mean_edges_per_time_step": 15.867116642058637,
+  "missing_shares": {
+    "achieved_missing_share": 0.052984602404556,
+    "injected_share": 0.0,
+    "max_run_length": 0,
+    "mean_run_length": 0.0,
+    "native_missing_share": 0.052984602404556,
+    "number_of_injected_runs": 0
+  },
+  "node_idx_original": [
+    2,
+    14,
+    20,
+    23,
+    33
+  ],
+  "scaler_cross_check": {
+    "pm25_raw": {
+      "asserted": true,
+      "computed_mean": 64.13488864064414,
+      "computed_std": 72.93151007381798,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 64.13488864064414,
+      "source_std": 72.93151007381798,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "pm25_wang_interp_dense_reference": {
+      "asserted": false,
+      "computed_mean": 63.39192504664399,
+      "computed_std": 72.40719052726213,
+      "mean_difference": 0.0,
+      "source_mean": 63.39192504664399,
+      "source_std": 72.40719052726213,
+      "std_difference": 0.0
+    },
+    "press": {
+      "asserted": true,
+      "computed_mean": 1005.902603765965,
+      "computed_std": 15.78619638154502,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 1005.902603765965,
+      "source_std": 15.78619638154502,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "rh": {
+      "asserted": true,
+      "computed_mean": 48.58917172029976,
+      "computed_std": 26.426788295691765,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 48.58917172029976,
+      "source_std": 26.426788295691765,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "temp": {
+      "asserted": true,
+      "computed_mean": 16.42452693875419,
+      "computed_std": 11.5011111921739,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 16.42452693875419,
+      "source_std": 11.5011111921739,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "u_wind": {
+      "asserted": true,
+      "computed_mean": 0.05261303987634526,
+      "computed_std": 0.39933869511810416,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.05261303987634526,
+      "source_std": 0.39933869511810416,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "v_wind": {
+      "asserted": true,
+      "computed_mean": 0.04524899058578614,
+      "computed_std": 0.4591903381145836,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.04524899058578614,
+      "source_std": 0.4591903381145836,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    }
+  },
+  "split_checks": {
+    "test": {
+      "achieved_missing_share": 0.0,
+      "burst_per_station": {
+        "14": {
+          "achieved_missing_cells": 0,
+          "achieved_share": 0.0,
+          "injected_cells": 0,
+          "injected_share": 0.0,
+          "max_run_length": 0,
+          "mean_run_length": 0.0,
+          "native_missing_cells": 0,
+          "native_missing_share": 0.0,
+          "number_of_injected_runs": 0
+        },
+        "2": {
+          "achieved_missing_cells": 0,
+          "achieved_share": 0.0,
+          "injected_cells": 0,
+          "injected_share": 0.0,
+          "max_run_length": 0,
+          "mean_run_length": 0.0,
+          "native_missing_cells": 0,
+          "native_missing_share": 0.0,
+          "number_of_injected_runs": 0
+## metadata.json
+{
+  "N": 5,
+  "T_in": 24,
+  "T_out": 24,
+  "channel_order": [
+    "pm25_dense_z",
+    "temp_z",
+    "press_z",
+    "rh_z",
+    "u_wind_z",
+    "v_wind_z",
+    "imputed_flag"
+  ],
+  "continuous_storage": true,
+  "dataset": "Beijing",
+  "expected_val_cells": 158366,
+  "expected_val_cells_dense": 164304,
+  "in_channels": 7,
+  "mask_channel_index": 6,
+  "mask_is_missing": true,
+  "mean_nearest_neighbour_km": 26.581088964720823,
+  "mean_station_spacing_km": 46.13034447844221,
+  "meteo_channel_order": [
+    "temp",
+    "press",
+    "rh",
+    "u_wind",
+    "v_wind"
+  ],
+  "meteo_dim": 5,
+  "observed_share_validation_target_cells": 0.9597939393939394,
+  "pm25_channel_index": 0,
+  "split_sizes": {
+    "test": 1423,
+    "train": 6637,
+    "validation": 1422
+  },
+  "static_sigma_km": 28.846486075788327,
+  "station_ids": [
+    "beibuxinqu_aq",
+    "mentougou_aq",
+    "pinggu_aq",
+    "tiantan_aq",
+    "yungang_aq"
+  ],
+  "step_hours": 1,
+  "target_station_ids": [
+    "beibuxinqu_aq",
+    "mentougou_aq",
+    "pinggu_aq",
+    "tiantan_aq",
+    "yungang_aq"
+  ],
+  "target_station_observed_share_by_split": {
+    "test": 0.9700218023255814,
+    "train": 0.8503743045017703,
+    "validation": 0.9597939393939394
+  },
+  "variant": "beijing_N05",
+  "wind_graph_storage": "per_time_step_uint8",
+  "window_counts": {
+    "test": 1376,
+    "train": 6590,
+    "validation": 1375
+  },
+  "window_storage": "none",
+  "window_stride": 1
+}
+## scaler_stats.json
+{
+  "mean": 64.13488864064414,
+  "per_channel": {
+    "pm25_raw": {
+      "mean": 64.13488864064414,
+      "std": 72.93151007381798
+    },
+    "press": {
+      "mean": 1005.902603765965,
+      "std": 15.78619638154502
+    },
+    "rh": {
+      "mean": 48.58917172029976,
+      "std": 26.426788295691765
+    },
+    "temp": {
+      "mean": 16.42452693875419,
+      "std": 11.5011111921739
+    },
+    "u_wind": {
+      "mean": 0.05261303987634526,
+      "std": 0.39933869511810416
+    },
+    "v_wind": {
+      "mean": 0.04524899058578614,
+      "std": 0.4591903381145836
+    }
+  },
+  "source": "scaler_train_stats_beijing.json, cross-checked from train",
+  "std": 72.93151007381798,
+  "target_transform": "zscore"
+}
+--- beijing_N05_burst
+## build_report.json
+{
+  "burst_variant": true,
+  "mean_edges_per_time_step": 15.867116642058637,
+  "missing_shares": {
+    "achieved_missing_share": 0.16218097447795823,
+    "injected_share": 0.10919637207340224,
+    "max_run_length": 112,
+    "mean_run_length": 21.570833333333333,
+    "native_missing_share": 0.052984602404556,
+    "number_of_injected_runs": 240
+  },
+  "node_idx_original": [
+    2,
+    14,
+    20,
+    23,
+    33
+  ],
+  "scaler_cross_check": {
+    "pm25_raw": {
+      "asserted": true,
+      "computed_mean": 64.13488864064414,
+      "computed_std": 72.93151007381798,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 64.13488864064414,
+      "source_std": 72.93151007381798,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "pm25_wang_interp_dense_reference": {
+      "asserted": false,
+      "computed_mean": 63.39192504664399,
+      "computed_std": 72.40719052726213,
+      "mean_difference": 0.0,
+      "source_mean": 63.39192504664399,
+      "source_std": 72.40719052726213,
+      "std_difference": 0.0
+    },
+    "press": {
+      "asserted": true,
+      "computed_mean": 1005.902603765965,
+      "computed_std": 15.78619638154502,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 1005.902603765965,
+      "source_std": 15.78619638154502,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "rh": {
+      "asserted": true,
+      "computed_mean": 48.58917172029976,
+      "computed_std": 26.426788295691765,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 48.58917172029976,
+      "source_std": 26.426788295691765,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "temp": {
+      "asserted": true,
+      "computed_mean": 16.42452693875419,
+      "computed_std": 11.5011111921739,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 16.42452693875419,
+      "source_std": 11.5011111921739,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "u_wind": {
+      "asserted": true,
+      "computed_mean": 0.05261303987634526,
+      "computed_std": 0.39933869511810416,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.05261303987634526,
+      "source_std": 0.39933869511810416,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "v_wind": {
+      "asserted": true,
+      "computed_mean": 0.04524899058578614,
+      "computed_std": 0.4591903381145836,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.04524899058578614,
+      "source_std": 0.4591903381145836,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    }
+  },
+  "split_checks": {
+    "test": {
+      "achieved_missing_share": 0.16233309908643712,
+      "burst_per_station": {
+        "14": {
+          "achieved_missing_cells": 231,
+          "achieved_share": 0.16233309908643712,
+          "injected_cells": 231,
+          "injected_share": 0.16233309908643712,
+          "max_run_length": 84,
+          "mean_run_length": 25.666666666666668,
+          "native_missing_cells": 0,
+          "native_missing_share": 0.0,
+          "number_of_injected_runs": 9
+        },
+        "2": {
+          "achieved_missing_cells": 231,
+          "achieved_share": 0.16233309908643712,
+          "injected_cells": 231,
+          "injected_share": 0.16233309908643712,
+          "max_run_length": 55,
+          "mean_run_length": 23.1,
+          "native_missing_cells": 0,
+          "native_missing_share": 0.0,
+          "number_of_injected_runs": 10
+## metadata.json
+{
+  "N": 5,
+  "T_in": 24,
+  "T_out": 24,
+  "channel_order": [
+    "pm25_dense_z",
+    "temp_z",
+    "press_z",
+    "rh_z",
+    "u_wind_z",
+    "v_wind_z",
+    "imputed_flag"
+  ],
+  "continuous_storage": true,
+  "dataset": "Beijing",
+  "expected_val_cells": 158366,
+  "expected_val_cells_dense": 164304,
+  "in_channels": 7,
+  "mask_channel_index": 6,
+  "mask_is_missing": true,
+  "mean_nearest_neighbour_km": 26.581088964720823,
+  "mean_station_spacing_km": 46.13034447844221,
+  "meteo_channel_order": [
+    "temp",
+    "press",
+    "rh",
+    "u_wind",
+    "v_wind"
+  ],
+  "meteo_dim": 5,
+  "observed_share_validation_target_cells": 0.9597939393939394,
+  "pm25_channel_index": 0,
+  "split_sizes": {
+    "test": 1423,
+    "train": 6637,
+    "validation": 1422
+  },
+  "static_sigma_km": 28.846486075788327,
+  "station_ids": [
+    "beibuxinqu_aq",
+    "mentougou_aq",
+    "pinggu_aq",
+    "tiantan_aq",
+    "yungang_aq"
+  ],
+  "step_hours": 1,
+  "target_station_ids": [
+    "beibuxinqu_aq",
+    "mentougou_aq",
+    "pinggu_aq",
+    "tiantan_aq",
+    "yungang_aq"
+  ],
+  "target_station_observed_share_by_split": {
+    "test": 0.9700218023255814,
+    "train": 0.8503743045017703,
+    "validation": 0.9597939393939394
+  },
+  "variant": "beijing_N05_burst",
+  "wind_graph_storage": "per_time_step_uint8",
+  "window_counts": {
+    "test": 1376,
+    "train": 6590,
+    "validation": 1375
+  },
+  "window_storage": "none",
+  "window_stride": 1
+}
+## scaler_stats.json
+{
+  "mean": 64.13488864064414,
+  "per_channel": {
+    "pm25_raw": {
+      "mean": 64.13488864064414,
+      "std": 72.93151007381798
+    },
+    "press": {
+      "mean": 1005.902603765965,
+      "std": 15.78619638154502
+    },
+    "rh": {
+      "mean": 48.58917172029976,
+      "std": 26.426788295691765
+    },
+    "temp": {
+      "mean": 16.42452693875419,
+      "std": 11.5011111921739
+    },
+    "u_wind": {
+      "mean": 0.05261303987634526,
+      "std": 0.39933869511810416
+    },
+    "v_wind": {
+      "mean": 0.04524899058578614,
+      "std": 0.4591903381145836
+    }
+  },
+  "source": "scaler_train_stats_beijing.json, cross-checked from train",
+  "std": 72.93151007381798,
+  "target_transform": "zscore"
+}
+--- beijing_N10
+## build_report.json
+{
+  "burst_variant": false,
+  "mean_edges_per_time_step": 57.42058637418266,
+  "missing_shares": {
+    "achieved_missing_share": 0.0534908247205231,
+    "injected_share": 0.0,
+    "max_run_length": 0,
+    "mean_run_length": 0.0,
+    "native_missing_share": 0.0534908247205231,
+    "number_of_injected_runs": 0
+  },
+  "node_idx_original": [
+    2,
+    8,
+    14,
+    18,
+    20,
+    21,
+    23,
+    27,
+    28,
+    33
+  ],
+  "scaler_cross_check": {
+    "pm25_raw": {
+      "asserted": true,
+      "computed_mean": 64.13488864064414,
+      "computed_std": 72.93151007381798,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 64.13488864064414,
+      "source_std": 72.93151007381798,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "pm25_wang_interp_dense_reference": {
+      "asserted": false,
+      "computed_mean": 63.39192504664399,
+      "computed_std": 72.40719052726213,
+      "mean_difference": 0.0,
+      "source_mean": 63.39192504664399,
+      "source_std": 72.40719052726213,
+      "std_difference": 0.0
+    },
+    "press": {
+      "asserted": true,
+      "computed_mean": 1005.902603765965,
+      "computed_std": 15.78619638154502,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 1005.902603765965,
+      "source_std": 15.78619638154502,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "rh": {
+      "asserted": true,
+      "computed_mean": 48.58917172029976,
+      "computed_std": 26.426788295691765,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 48.58917172029976,
+      "source_std": 26.426788295691765,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "temp": {
+      "asserted": true,
+      "computed_mean": 16.42452693875419,
+      "computed_std": 11.5011111921739,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 16.42452693875419,
+      "source_std": 11.5011111921739,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "u_wind": {
+      "asserted": true,
+      "computed_mean": 0.05261303987634526,
+      "computed_std": 0.39933869511810416,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.05261303987634526,
+      "source_std": 0.39933869511810416,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "v_wind": {
+      "asserted": true,
+      "computed_mean": 0.04524899058578614,
+      "computed_std": 0.4591903381145836,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.04524899058578614,
+      "source_std": 0.4591903381145836,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    }
+  },
+  "split_checks": {
+    "test": {
+      "achieved_missing_share": 0.0036542515811665496,
+      "burst_per_station": {
+        "14": {
+          "achieved_missing_cells": 0,
+          "achieved_share": 0.0,
+          "injected_cells": 0,
+          "injected_share": 0.0,
+          "max_run_length": 0,
+          "mean_run_length": 0.0,
+          "native_missing_cells": 0,
+          "native_missing_share": 0.0,
+          "number_of_injected_runs": 0
+        },
+        "18": {
+          "achieved_missing_cells": 52,
+          "achieved_share": 0.036542515811665496,
+          "injected_cells": 0,
+          "injected_share": 0.0,
+## metadata.json
+{
+  "N": 10,
+  "T_in": 24,
+  "T_out": 24,
+  "channel_order": [
+    "pm25_dense_z",
+    "temp_z",
+    "press_z",
+    "rh_z",
+    "u_wind_z",
+    "v_wind_z",
+    "imputed_flag"
+  ],
+  "continuous_storage": true,
+  "dataset": "Beijing",
+  "expected_val_cells": 158366,
+  "expected_val_cells_dense": 164304,
+  "in_channels": 7,
+  "mask_channel_index": 6,
+  "mask_is_missing": true,
+  "mean_nearest_neighbour_km": 17.00294331198119,
+  "mean_station_spacing_km": 41.019958749284925,
+  "meteo_channel_order": [
+    "temp",
+    "press",
+    "rh",
+    "u_wind",
+    "v_wind"
+  ],
+  "meteo_dim": 5,
+  "observed_share_validation_target_cells": 0.9597939393939394,
+  "pm25_channel_index": 0,
+  "split_sizes": {
+    "test": 1423,
+    "train": 6637,
+    "validation": 1422
+  },
+  "static_sigma_km": 27.45036064664623,
+  "station_ids": [
+    "beibuxinqu_aq",
+    "fangshan_aq",
+    "mentougou_aq",
+    "nongzhanguan_aq",
+    "pinggu_aq",
+    "qianmen_aq",
+    "tiantan_aq",
+    "xizhimenbei_aq",
+    "yanqin_aq",
+    "yungang_aq"
+  ],
+  "step_hours": 1,
+  "target_station_ids": [
+    "beibuxinqu_aq",
+    "mentougou_aq",
+    "pinggu_aq",
+    "tiantan_aq",
+    "yungang_aq"
+  ],
+  "target_station_observed_share_by_split": {
+    "test": 0.9700218023255814,
+    "train": 0.8503743045017703,
+    "validation": 0.9597939393939394
+  },
+  "variant": "beijing_N10",
+  "wind_graph_storage": "per_time_step_uint8",
+  "window_counts": {
+    "test": 1376,
+    "train": 6590,
+    "validation": 1375
+  },
+  "window_storage": "none",
+  "window_stride": 1
+}
+## scaler_stats.json
+{
+  "mean": 64.13488864064414,
+  "per_channel": {
+    "pm25_raw": {
+      "mean": 64.13488864064414,
+      "std": 72.93151007381798
+    },
+    "press": {
+      "mean": 1005.902603765965,
+      "std": 15.78619638154502
+    },
+    "rh": {
+      "mean": 48.58917172029976,
+      "std": 26.426788295691765
+    },
+    "temp": {
+      "mean": 16.42452693875419,
+      "std": 11.5011111921739
+    },
+    "u_wind": {
+      "mean": 0.05261303987634526,
+      "std": 0.39933869511810416
+    },
+    "v_wind": {
+      "mean": 0.04524899058578614,
+      "std": 0.4591903381145836
+    }
+  },
+  "source": "scaler_train_stats_beijing.json, cross-checked from train",
+  "std": 72.93151007381798,
+  "target_transform": "zscore"
+}
+--- beijing_N17
+## build_report.json
+{
+  "burst_variant": false,
+  "mean_edges_per_time_step": 158.78506644167896,
+  "missing_shares": {
+    "achieved_missing_share": 0.05935084432423043,
+    "injected_share": 0.0,
+    "max_run_length": 0,
+    "mean_run_length": 0.0,
+    "native_missing_share": 0.05935084432423043,
+    "number_of_injected_runs": 0
+  },
+  "node_idx_original": [
+    2,
+    6,
+    8,
+    10,
+    11,
+    14,
+    18,
+    20,
+    21,
+    22,
+    23,
+    24,
+    27,
+    28,
+    29,
+    32,
+    33
+  ],
+  "scaler_cross_check": {
+    "pm25_raw": {
+      "asserted": true,
+      "computed_mean": 64.13488864064414,
+      "computed_std": 72.93151007381798,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 64.13488864064414,
+      "source_std": 72.93151007381798,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "pm25_wang_interp_dense_reference": {
+      "asserted": false,
+      "computed_mean": 63.39192504664399,
+      "computed_std": 72.40719052726213,
+      "mean_difference": 0.0,
+      "source_mean": 63.39192504664399,
+      "source_std": 72.40719052726213,
+      "std_difference": 0.0
+    },
+    "press": {
+      "asserted": true,
+      "computed_mean": 1005.902603765965,
+      "computed_std": 15.78619638154502,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 1005.902603765965,
+      "source_std": 15.78619638154502,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "rh": {
+      "asserted": true,
+      "computed_mean": 48.58917172029976,
+      "computed_std": 26.426788295691765,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 48.58917172029976,
+      "source_std": 26.426788295691765,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "temp": {
+      "asserted": true,
+      "computed_mean": 16.42452693875419,
+      "computed_std": 11.5011111921739,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 16.42452693875419,
+      "source_std": 11.5011111921739,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "u_wind": {
+      "asserted": true,
+      "computed_mean": 0.05261303987634526,
+      "computed_std": 0.39933869511810416,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.05261303987634526,
+      "source_std": 0.39933869511810416,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "v_wind": {
+      "asserted": true,
+      "computed_mean": 0.04524899058578614,
+      "computed_std": 0.4591903381145836,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.04524899058578614,
+      "source_std": 0.4591903381145836,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    }
+  },
+  "split_checks": {
+    "test": {
+      "achieved_missing_share": 0.002149559753627382,
+      "burst_per_station": {
+        "10": {
+          "achieved_missing_cells": 0,
+          "achieved_share": 0.0,
+          "injected_cells": 0,
+          "injected_share": 0.0,
+          "max_run_length": 0,
+          "mean_run_length": 0.0,
+          "native_missing_cells": 0,
+          "native_missing_share": 0.0,
+## metadata.json
+{
+  "N": 17,
+  "T_in": 24,
+  "T_out": 24,
+  "channel_order": [
+    "pm25_dense_z",
+    "temp_z",
+    "press_z",
+    "rh_z",
+    "u_wind_z",
+    "v_wind_z",
+    "imputed_flag"
+  ],
+  "continuous_storage": true,
+  "dataset": "Beijing",
+  "expected_val_cells": 158366,
+  "expected_val_cells_dense": 164304,
+  "in_channels": 7,
+  "mask_channel_index": 6,
+  "mask_is_missing": true,
+  "mean_nearest_neighbour_km": 13.793574945733122,
+  "mean_station_spacing_km": 37.54322813325619,
+  "meteo_channel_order": [
+    "temp",
+    "press",
+    "rh",
+    "u_wind",
+    "v_wind"
+  ],
+  "meteo_dim": 5,
+  "observed_share_validation_target_cells": 0.9597939393939394,
+  "pm25_channel_index": 0,
+  "split_sizes": {
+    "test": 1423,
+    "train": 6637,
+    "validation": 1422
+  },
+  "static_sigma_km": 24.20550573684328,
+  "station_ids": [
+    "beibuxinqu_aq",
+    "dongsi_aq",
+    "fangshan_aq",
+    "guanyuan_aq",
+    "gucheng_aq",
+    "mentougou_aq",
+    "nongzhanguan_aq",
+    "pinggu_aq",
+    "qianmen_aq",
+    "shunyi_aq",
+    "tiantan_aq",
+    "tongzhou_aq",
+    "xizhimenbei_aq",
+    "yanqin_aq",
+    "yizhuang_aq",
+    "yufa_aq",
+    "yungang_aq"
+  ],
+  "step_hours": 1,
+  "target_station_ids": [
+    "beibuxinqu_aq",
+    "mentougou_aq",
+    "pinggu_aq",
+    "tiantan_aq",
+    "yungang_aq"
+  ],
+  "target_station_observed_share_by_split": {
+    "test": 0.9700218023255814,
+    "train": 0.8503743045017703,
+    "validation": 0.9597939393939394
+  },
+  "variant": "beijing_N17",
+  "wind_graph_storage": "per_time_step_uint8",
+  "window_counts": {
+    "test": 1376,
+    "train": 6590,
+    "validation": 1375
+  },
+  "window_storage": "none",
+  "window_stride": 1
+}
+## scaler_stats.json
+{
+  "mean": 64.13488864064414,
+  "per_channel": {
+    "pm25_raw": {
+      "mean": 64.13488864064414,
+      "std": 72.93151007381798
+    },
+    "press": {
+      "mean": 1005.902603765965,
+      "std": 15.78619638154502
+    },
+    "rh": {
+      "mean": 48.58917172029976,
+      "std": 26.426788295691765
+    },
+    "temp": {
+      "mean": 16.42452693875419,
+      "std": 11.5011111921739
+    },
+    "u_wind": {
+      "mean": 0.05261303987634526,
+      "std": 0.39933869511810416
+    },
+    "v_wind": {
+      "mean": 0.04524899058578614,
+      "std": 0.4591903381145836
+    }
+  },
+  "source": "scaler_train_stats_beijing.json, cross-checked from train",
+  "std": 72.93151007381798,
+  "target_transform": "zscore"
+}
+--- beijing_N34
+## build_report.json
+{
+  "burst_variant": false,
+  "mean_edges_per_time_step": 629.9133094283907,
+  "missing_shares": {
+    "achieved_missing_share": 0.07522922689430128,
+    "injected_share": 0.0,
+    "max_run_length": 0,
+    "mean_run_length": 0.0,
+    "native_missing_share": 0.07522922689430128,
+    "number_of_injected_runs": 0
+  },
+  "node_idx_original": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33
+  ],
+  "scaler_cross_check": {
+    "pm25_raw": {
+      "asserted": true,
+      "computed_mean": 64.13488864064414,
+      "computed_std": 72.93151007381798,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 64.13488864064414,
+      "source_std": 72.93151007381798,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "pm25_wang_interp_dense_reference": {
+      "asserted": false,
+      "computed_mean": 63.39192504664399,
+      "computed_std": 72.40719052726213,
+      "mean_difference": 0.0,
+      "source_mean": 63.39192504664399,
+      "source_std": 72.40719052726213,
+      "std_difference": 0.0
+    },
+    "press": {
+      "asserted": true,
+      "computed_mean": 1005.902603765965,
+      "computed_std": 15.78619638154502,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 1005.902603765965,
+      "source_std": 15.78619638154502,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "rh": {
+      "asserted": true,
+      "computed_mean": 48.58917172029976,
+      "computed_std": 26.426788295691765,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 48.58917172029976,
+      "source_std": 26.426788295691765,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "temp": {
+      "asserted": true,
+      "computed_mean": 16.42452693875419,
+      "computed_std": 11.5011111921739,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 16.42452693875419,
+      "source_std": 11.5011111921739,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "u_wind": {
+      "asserted": true,
+      "computed_mean": 0.05261303987634526,
+      "computed_std": 0.39933869511810416,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.05261303987634526,
+      "source_std": 0.39933869511810416,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "v_wind": {
+      "asserted": true,
+      "computed_mean": 0.04524899058578614,
+      "computed_std": 0.4591903381145836,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.04524899058578614,
+      "source_std": 0.4591903381145836,
+## metadata.json
+{
+  "N": 34,
+  "T_in": 24,
+  "T_out": 24,
+  "channel_order": [
+    "pm25_dense_z",
+    "temp_z",
+    "press_z",
+    "rh_z",
+    "u_wind_z",
+    "v_wind_z",
+    "imputed_flag"
+  ],
+  "continuous_storage": true,
+  "dataset": "Beijing",
+  "expected_val_cells": 158366,
+  "expected_val_cells_dense": 164304,
+  "in_channels": 7,
+  "mask_channel_index": 6,
+  "mask_is_missing": true,
+  "mean_nearest_neighbour_km": 9.300673176098046,
+  "mean_station_spacing_km": 43.65460450591644,
+  "meteo_channel_order": [
+    "temp",
+    "press",
+    "rh",
+    "u_wind",
+    "v_wind"
+  ],
+  "meteo_dim": 5,
+  "observed_share_validation_target_cells": 0.9597939393939394,
+  "pm25_channel_index": 0,
+  "split_sizes": {
+    "test": 1423,
+    "train": 6637,
+    "validation": 1422
+  },
+  "static_sigma_km": 26.32007784520157,
+  "station_ids": [
+    "aotizhongxin_aq",
+    "badaling_aq",
+    "beibuxinqu_aq",
+    "daxing_aq",
+    "dingling_aq",
+    "donggaocun_aq",
+    "dongsi_aq",
+    "dongsihuan_aq",
+    "fangshan_aq",
+    "fengtaihuayuan_aq",
+    "guanyuan_aq",
+    "gucheng_aq",
+    "huairou_aq",
+    "liulihe_aq",
+    "mentougou_aq",
+    "miyun_aq",
+    "miyunshuiku_aq",
+    "nansanhuan_aq",
+    "nongzhanguan_aq",
+    "pingchang_aq",
+    "pinggu_aq",
+    "qianmen_aq",
+    "shunyi_aq",
+    "tiantan_aq",
+    "tongzhou_aq",
+    "wanliu_aq",
+    "wanshouxigong_aq",
+    "xizhimenbei_aq",
+    "yanqin_aq",
+    "yizhuang_aq",
+    "yongdingmennei_aq",
+    "yongledian_aq",
+    "yufa_aq",
+    "yungang_aq"
+  ],
+  "step_hours": 1,
+  "target_station_ids": [
+    "beibuxinqu_aq",
+    "mentougou_aq",
+    "pinggu_aq",
+    "tiantan_aq",
+    "yungang_aq"
+  ],
+  "target_station_observed_share_by_split": {
+    "test": 0.9700218023255814,
+    "train": 0.8503743045017703,
+    "validation": 0.9597939393939394
+  },
+  "variant": "beijing_N34",
+  "wind_graph_storage": "per_time_step_uint8",
+  "window_counts": {
+    "test": 1376,
+    "train": 6590,
+    "validation": 1375
+  },
+  "window_storage": "none",
+  "window_stride": 1
+}
+## scaler_stats.json
+{
+  "mean": 64.13488864064414,
+  "per_channel": {
+    "pm25_raw": {
+      "mean": 64.13488864064414,
+      "std": 72.93151007381798
+    },
+    "press": {
+      "mean": 1005.902603765965,
+      "std": 15.78619638154502
+    },
+    "rh": {
+      "mean": 48.58917172029976,
+      "std": 26.426788295691765
+    },
+    "temp": {
+      "mean": 16.42452693875419,
+      "std": 11.5011111921739
+    },
+    "u_wind": {
+      "mean": 0.05261303987634526,
+      "std": 0.39933869511810416
+    },
+    "v_wind": {
+      "mean": 0.04524899058578614,
+      "std": 0.4591903381145836
+    }
+  },
+  "source": "scaler_train_stats_beijing.json, cross-checked from train",
+  "std": 72.93151007381798,
+  "target_transform": "zscore"
+}
+--- beijing_N34_burst
+## build_report.json
+{
+  "burst_variant": true,
+  "mean_edges_per_time_step": 629.9133094283907,
+  "missing_shares": {
+    "achieved_missing_share": 0.1754128565579364,
+    "injected_share": 0.10018052781120886,
+    "max_run_length": 112,
+    "mean_run_length": 21.97142857142857,
+    "native_missing_share": 0.07522922689430128,
+    "number_of_injected_runs": 1470
+  },
+  "node_idx_original": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33
+  ],
+  "scaler_cross_check": {
+    "pm25_raw": {
+      "asserted": true,
+      "computed_mean": 64.13488864064414,
+      "computed_std": 72.93151007381798,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 64.13488864064414,
+      "source_std": 72.93151007381798,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "pm25_wang_interp_dense_reference": {
+      "asserted": false,
+      "computed_mean": 63.39192504664399,
+      "computed_std": 72.40719052726213,
+      "mean_difference": 0.0,
+      "source_mean": 63.39192504664399,
+      "source_std": 72.40719052726213,
+      "std_difference": 0.0
+    },
+    "press": {
+      "asserted": true,
+      "computed_mean": 1005.902603765965,
+      "computed_std": 15.78619638154502,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 1005.902603765965,
+      "source_std": 15.78619638154502,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "rh": {
+      "asserted": true,
+      "computed_mean": 48.58917172029976,
+      "computed_std": 26.426788295691765,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 48.58917172029976,
+      "source_std": 26.426788295691765,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "temp": {
+      "asserted": true,
+      "computed_mean": 16.42452693875419,
+      "computed_std": 11.5011111921739,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 16.42452693875419,
+      "source_std": 11.5011111921739,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "u_wind": {
+      "asserted": true,
+      "computed_mean": 0.05261303987634526,
+      "computed_std": 0.39933869511810416,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.05261303987634526,
+      "source_std": 0.39933869511810416,
+      "std_difference": 0.0,
+      "std_matches_within_1e-6_relative": true
+    },
+    "v_wind": {
+      "asserted": true,
+      "computed_mean": 0.04524899058578614,
+      "computed_std": 0.4591903381145836,
+      "mean_difference": 0.0,
+      "mean_matches_within_1e-6_relative": true,
+      "source_mean": 0.04524899058578614,
+      "source_std": 0.4591903381145836,
+## metadata.json
+{
+  "N": 34,
+  "T_in": 24,
+  "T_out": 24,
+  "channel_order": [
+    "pm25_dense_z",
+    "temp_z",
+    "press_z",
+    "rh_z",
+    "u_wind_z",
+    "v_wind_z",
+    "imputed_flag"
+  ],
+  "continuous_storage": true,
+  "dataset": "Beijing",
+  "expected_val_cells": 158366,
+  "expected_val_cells_dense": 164304,
+  "in_channels": 7,
+  "mask_channel_index": 6,
+  "mask_is_missing": true,
+  "mean_nearest_neighbour_km": 9.300673176098046,
+  "mean_station_spacing_km": 43.65460450591644,
+  "meteo_channel_order": [
+    "temp",
+    "press",
+    "rh",
+    "u_wind",
+    "v_wind"
+  ],
+  "meteo_dim": 5,
+  "observed_share_validation_target_cells": 0.9597939393939394,
+  "pm25_channel_index": 0,
+  "split_sizes": {
+    "test": 1423,
+    "train": 6637,
+    "validation": 1422
+  },
+  "static_sigma_km": 26.32007784520157,
+  "station_ids": [
+    "aotizhongxin_aq",
+    "badaling_aq",
+    "beibuxinqu_aq",
+    "daxing_aq",
+    "dingling_aq",
+    "donggaocun_aq",
+    "dongsi_aq",
+    "dongsihuan_aq",
+    "fangshan_aq",
+    "fengtaihuayuan_aq",
+    "guanyuan_aq",
+    "gucheng_aq",
+    "huairou_aq",
+    "liulihe_aq",
+    "mentougou_aq",
+    "miyun_aq",
+    "miyunshuiku_aq",
+    "nansanhuan_aq",
+    "nongzhanguan_aq",
+    "pingchang_aq",
+    "pinggu_aq",
+    "qianmen_aq",
+    "shunyi_aq",
+    "tiantan_aq",
+    "tongzhou_aq",
+    "wanliu_aq",
+    "wanshouxigong_aq",
+    "xizhimenbei_aq",
+    "yanqin_aq",
+    "yizhuang_aq",
+    "yongdingmennei_aq",
+    "yongledian_aq",
+    "yufa_aq",
+    "yungang_aq"
+  ],
+  "step_hours": 1,
+  "target_station_ids": [
+    "beibuxinqu_aq",
+    "mentougou_aq",
+    "pinggu_aq",
+    "tiantan_aq",
+    "yungang_aq"
+  ],
+  "target_station_observed_share_by_split": {
+    "test": 0.9700218023255814,
+    "train": 0.8503743045017703,
+    "validation": 0.9597939393939394
+  },
+  "variant": "beijing_N34_burst",
+  "wind_graph_storage": "per_time_step_uint8",
+  "window_counts": {
+    "test": 1376,
+    "train": 6590,
+    "validation": 1375
+  },
+  "window_storage": "none",
+  "window_stride": 1
+}
+## scaler_stats.json
+{
+  "mean": 64.13488864064414,
+  "per_channel": {
+    "pm25_raw": {
+      "mean": 64.13488864064414,
+      "std": 72.93151007381798
+    },
+    "press": {
+      "mean": 1005.902603765965,
+      "std": 15.78619638154502
+    },
+    "rh": {
+      "mean": 48.58917172029976,
+      "std": 26.426788295691765
+    },
+    "temp": {
+      "mean": 16.42452693875419,
+      "std": 11.5011111921739
+    },
+    "u_wind": {
+      "mean": 0.05261303987634526,
+      "std": 0.39933869511810416
+    },
+    "v_wind": {
+      "mean": 0.04524899058578614,
+      "std": 0.4591903381145836
+    }
+  },
+  "source": "scaler_train_stats_beijing.json, cross-checked from train",
+  "std": 72.93151007381798,
+  "target_transform": "zscore"
+}
+
+
+######## scripts\data_e\run_e.py ########
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import json
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from itertools import islice
+from pathlib import Path
+from typing import Any, Iterator
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, Dataset
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from src.data_e.dataset_e import (
+    HORIZON_STEPS,
+    HISTORY_STEPS,
+    WindowedEDataset,
+)
+from src.engine.metrics_extra import apply_eval_masks, masked_validation_metrics
+from src.engine.training import fit, seed_everything
+from src.models.wind_gated_stgnn import WindGatedSTGNN
+
+
+DEFAULT_EPOCHS = 50
+EARLY_STOPPING_PATIENCE = 10
+SMOKE_EPOCHS = 2
+SMOKE_BATCH_LIMIT = 4
+HUBER_DELTA = 1.0
+WEIGHT_DECAY = 1e-4
+GRAD_CLIP = 1.0
+_REAL_STDOUT = sys.__stdout__
+
+
+def _clock() -> str:
+    return datetime.now().strftime("%H:%M:%S")
+
+
+def _log(message: str) -> None:
+    _REAL_STDOUT.write(f"{_clock()} {message}\n")
+    _REAL_STDOUT.flush()
+
+
+class _GraphModeView(Dataset[tuple[torch.Tensor, ...]]):
+    def __init__(self, dataset: WindowedEDataset, graph_mode: str) -> None:
+        self.dataset = dataset
+        self.graph_mode = graph_mode
+        self.num_nodes = dataset.num_nodes
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, ...]:
+        x, adjacency, future_meteo, target, mask = self.dataset[index]
+        if self.graph_mode == "none":
+            identity = torch.eye(self.num_nodes, dtype=torch.float32)
+            adjacency = identity.unsqueeze(0).expand(
+                HISTORY_STEPS, self.num_nodes, self.num_nodes
+            ).clone()
+        return x, adjacency, future_meteo, target, mask
+
+
+class _LimitedLoader:
+    def __init__(self, loader: DataLoader, limit: int | None) -> None:
+        self.loader = loader
+        self.limit = limit
+
+    def __len__(self) -> int:
+        count = len(self.loader)
+        return min(count, self.limit) if self.limit is not None else count
+
+    def __iter__(self) -> Iterator[tuple[torch.Tensor, ...]]:
+        batches = iter(self.loader)
+        yield from islice(batches, self.limit) if self.limit is not None else batches
+
+
+class _FitOutput(io.TextIOBase):
+    _batch_pattern = re.compile(
+        r"epoch \d+ (?:train|val) batch \d+/\d+ loss "
+        r"[0-9.eE+-]+ elapsed \d+s eta \d+s"
+    )
+    _epoch_pattern = re.compile(
+        r"epoch=(\d+)\s+train_\w+=([0-9.eE+-]+)\s+"
+        r"val_\w+=([0-9.eE+-]+)\s+lr=([0-9.eE+-]+)"
+    )
+    _early_pattern = re.compile(r"early_stop epoch=(\d+)\s+best_val_\w+=([0-9.eE+-]+)")
+
+    def __init__(
+        self,
+        *,
+        total_epochs: int,
+        device: torch.device,
+        fit_started: float,
+    ) -> None:
+        super().__init__()
+        self.total_epochs = total_epochs
+        self.device = device
+        self.last_epoch_completed_at = fit_started
+        self.best_val_loss = float("inf")
+        self.history: list[dict[str, float | int | bool]] = []
+        self._buffer = ""
+        self._processing = False
+
+    def write(self, text: str) -> int:
+        if self._processing:
+            _REAL_STDOUT.write(text)
+            _REAL_STDOUT.flush()
+            return len(text)
+        self._processing = True
+        try:
+            self._buffer += text
+            while "\n" in self._buffer:
+                line, self._buffer = self._buffer.split("\n", 1)
+                line = line.strip()
+                if line:
+                    self._process(line)
+        finally:
+            self._processing = False
+        return len(text)
+
+    def flush(self) -> None:
+        if self._processing:
+            _REAL_STDOUT.flush()
+            return
+        self._processing = True
+        try:
+            line = self._buffer.strip()
+            self._buffer = ""
+            if line:
+                self._process(line)
+            _REAL_STDOUT.flush()
+        finally:
+            self._processing = False
+
+    def _process(self, line: str) -> None:
+        if self._batch_pattern.search(line):
+            _log(line)
+            return
+        epoch_match = self._epoch_pattern.search(line)
+        if epoch_match:
+            epoch = int(epoch_match.group(1))
+            train_loss = float(epoch_match.group(2))
+            val_loss = float(epoch_match.group(3))
+            learning_rate = float(epoch_match.group(4))
+            epoch_seconds = time.perf_counter() - self.last_epoch_completed_at
+            self.last_epoch_completed_at = time.perf_counter()
+            is_best = val_loss < self.best_val_loss
+            if is_best:
+                self.best_val_loss = val_loss
+            peak_memory = (
+                torch.cuda.max_memory_allocated(self.device) / (1024**3)
+                if self.device.type == "cuda"
+                else 0.0
+            )
+            self.history.append(
+                {
+                    "epoch": epoch,
+                    "epoch_seconds": epoch_seconds,
+                    "peak_gpu_memory_gb": peak_memory,
+                    "best": is_best,
+                    "best_val_loss": self.best_val_loss,
+                }
+            )
+            marker = " (best)" if is_best else ""
+            _log(
+                f"epoch {epoch}/{self.total_epochs}: train_loss={train_loss:.6f} "
+                f"val_loss={val_loss:.6f} best_val_loss={self.best_val_loss:.6f} "
+                f"lr={learning_rate:.3e} epoch_seconds={epoch_seconds:.1f} "
+                f"peak_gpu_memory_gb={peak_memory:.3f}{marker}"
+            )
+            return
+        early_match = self._early_pattern.search(line)
+        if early_match:
+            _log(
+                f"early stopping at epoch {early_match.group(1)}: "
+                f"validation loss did not improve for the configured patience "
+                f"(best val loss {float(early_match.group(2)):.6f})"
+            )
+
+
+def _load_json(path: Path) -> dict[str, Any]:
+    value = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected a JSON object in {path}")
+    return value
+
+
+def _git_hash() -> str:
+    result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=PROJECT_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def _validate_target_inverse(
+    target_z: np.ndarray,
+    target_raw: np.ndarray,
+    valid: np.ndarray,
+    mean: float,
+    std: float,
+) -> float:
+    inverse = target_z.astype(np.float64) * std + mean
+    observed = np.asarray(valid, dtype=bool) & np.isfinite(target_raw)
+    if not np.any(observed):
+        raise ValueError("validation target inverse check has no observed cells")
+    differences = np.abs(inverse[observed] - target_raw[observed])
+    max_difference = float(differences.max())
+    if not np.allclose(
+        inverse[observed],
+        target_raw[observed],
+        rtol=1e-5,
+        atol=1e-4,
+    ):
+        raise ValueError(
+            "validation inverse-transform check failed: "
+            f"max abs diff {max_difference:.9g}"
+        )
+    return max_difference
+
+
+def _collect_validation_targets(
+    dataset: WindowedEDataset,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    z_targets: list[np.ndarray] = []
+    raw_targets: list[np.ndarray] = []
+    masks: list[np.ndarray] = []
+    for index in range(len(dataset)):
+        _, _, _, target, mask = dataset[index]
+        z_targets.append(target.numpy())
+        raw_targets.append(dataset.get_raw_target(index))
+        masks.append(mask.numpy())
+    return (
+        np.stack(z_targets, axis=0),
+        np.stack(raw_targets, axis=0),
+        np.stack(masks, axis=0) > 0,
+    )
+
+
+def _predict(
+    model: WindGatedSTGNN,
+    loader: DataLoader,
+    device: torch.device,
+    static_adjacency: torch.Tensor | None,
+) -> np.ndarray:
+    model.eval()
+    predictions: list[np.ndarray] = []
+    with torch.inference_mode():
+        for x, adjacency, future_meteo, _, _ in loader:
+            x = x.to(device, non_blocking=True)
+            adjacency = adjacency.to(device, non_blocking=True)
+            future_meteo = future_meteo.to(device, non_blocking=True)
+            kwargs: dict[str, torch.Tensor] = {}
+            if static_adjacency is not None:
+                kwargs["static_adj"] = static_adjacency.to(device)
+            prediction = model(x, adjacency, future_meteo, **kwargs)
+            if not isinstance(prediction, torch.Tensor):
+                raise TypeError("WindGatedSTGNN returned a non-tensor prediction")
+            predictions.append(prediction.cpu().numpy())
+    return np.concatenate(predictions, axis=0)
+
+
+def _write_history(
+    path: Path,
+    history: list[dict[str, Any]],
+    timing_rows: list[dict[str, float | int | bool]],
+) -> None:
+    fields = ("epoch", "train_loss", "val_loss", "lr", "seconds")
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for row, timing in zip(history, timing_rows):
+            writer.writerow(
+                {
+                    "epoch": row["epoch"],
+                    "train_loss": row["train_loss"],
+                    "val_loss": row["val_loss"],
+                    "lr": row["learning_rate"],
+                    "seconds": timing["epoch_seconds"],
+                }
+            )
+
+
+def _write_loss_plot(path: Path, history: list[dict[str, Any]]) -> None:
+    epochs = [int(row["epoch"]) for row in history]
+    train_loss = [float(row["train_loss"]) for row in history]
+    val_loss = [float(row["val_loss"]) for row in history]
+    figure, axis = plt.subplots(figsize=(8, 5))
+    axis.plot(epochs, train_loss, label="train")
+    axis.plot(epochs, val_loss, label="validation")
+    if val_loss:
+        axis.axvline(epochs[int(np.argmin(val_loss))], color="gray", linestyle="--")
+    axis.set_xlabel("Epoch")
+    axis.set_ylabel("Masked Huber loss (standardized target)")
+    axis.set_title("KnowAir validation training history")
+    axis.grid(True, alpha=0.25)
+    axis.legend()
+    figure.tight_layout()
+    figure.savefig(path, dpi=160)
+    plt.close(figure)
+
+
+def _run(args: argparse.Namespace) -> None:
+    started_at = time.perf_counter()
+    device = torch.device(args.device)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA requested but unavailable")
+    gpu_name = (
+        torch.cuda.get_device_name(device)
+        if device.type == "cuda"
+        else "not used"
+    )
+    output_parent = (
+        PROJECT_ROOT / "results_data_e" / "_smoke"
+        if args.smoke
+        else PROJECT_ROOT / "results_data_e"
+    )
+    output_dir = (
+        output_parent / args.dataset / args.graph_mode / args.meteo_mode
+        / f"seed_{args.seed}"
+    )
+    if output_dir.exists():
+        raise FileExistsError(f"Refusing to overwrite run folder: {output_dir}")
+    epochs = SMOKE_EPOCHS if args.smoke else (
+        args.epochs if args.epochs is not None else DEFAULT_EPOCHS
+    )
+    if args.smoke and args.epochs not in (None, SMOKE_EPOCHS):
+        raise ValueError(f"--smoke always runs exactly {SMOKE_EPOCHS} epochs")
+    patience = min(EARLY_STOPPING_PATIENCE, epochs)
+
+    _log(
+        f"start dataset={args.dataset} graph_mode={args.graph_mode} "
+        f"seed={args.seed} batch_size={args.batch_size} device={device} "
+        f"gpu={gpu_name} output={output_dir}"
+    )
+
+    built_dir = PROJECT_ROOT / "data_e" / "built" / args.dataset
+    metadata = _load_json(built_dir / "metadata.json")
+    scaler = _load_json(built_dir / "scaler_stats.json")
+    if metadata.get("target_transform") != "zscore":
+        raise ValueError(
+            f"KnowAir target transform must be zscore, got "
+            f"{metadata.get('target_transform')!r}"
+        )
+    mean = float(scaler["mean"])
+    std = float(scaler["std"])
+    if not np.isfinite(mean) or not np.isfinite(std) or std <= 0.0:
+        raise ValueError(f"Invalid target scaler mean/std: {mean}, {std}")
+    if int(metadata["T_in"]) != HISTORY_STEPS or int(metadata["T_out"]) != HORIZON_STEPS:
+        raise ValueError("Built KnowAir window dimensions differ from runner contract")
+    if int(metadata["in_channels"]) != 18 or int(metadata["meteo_dim"]) != 17:
+        raise ValueError("Built KnowAir feature dimensions differ from runner contract")
+
+    seed_everything(args.seed)
+    train_base = WindowedEDataset(built_dir, "train")
+    val_base = WindowedEDataset(built_dir, "val")
+    num_nodes = int(metadata["N"])
+    if train_base.num_nodes != num_nodes or val_base.num_nodes != num_nodes:
+        raise ValueError("Dataset node count does not match metadata")
+
+    train_view = _GraphModeView(train_base, args.graph_mode)
+    val_view = _GraphModeView(val_base, args.graph_mode)
+    generator = torch.Generator()
+    generator.manual_seed(args.seed)
+    train_loader_base = DataLoader(
+        train_view,
+        batch_size=args.batch_size,
+        shuffle=True,
+        generator=generator,
+        num_workers=0,
+        pin_memory=device.type == "cuda",
+    )
+    val_loader_base = DataLoader(
+        val_view,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=0,
+        pin_memory=device.type == "cuda",
+    )
+    smoke_limit = SMOKE_BATCH_LIMIT if args.smoke else None
+    train_limited = _LimitedLoader(train_loader_base, smoke_limit)
+    val_limited = _LimitedLoader(val_loader_base, smoke_limit)
+    _log(
+        f"loaded split=train windows={len(train_base)} N={num_nodes} "
+        f"batches_per_epoch={len(train_limited)}"
+    )
+    _log(
+        f"loaded split=val windows={len(val_base)} N={num_nodes} "
+        f"batches_per_epoch={len(val_limited)}"
+    )
+    if len(train_limited) == 0 or len(val_limited) == 0:
+        raise ValueError("Train and validation splits must each contain windows")
+
+    static_adjacency: torch.Tensor | None = None
+    if args.graph_mode == "static":
+        static_array = np.load(built_dir / "static_adj.npy", mmap_mode="r")
+        if static_array.shape != (num_nodes, num_nodes):
+            raise ValueError(
+                f"static_adj shape {static_array.shape} does not match N={num_nodes}"
+            )
+        static_adjacency = torch.from_numpy(
+            np.array(static_array, dtype=np.float32, copy=True)
+        )
+
+    model = WindGatedSTGNN(
+        in_channels=18,
+        num_nodes=num_nodes,
+        out_steps=HORIZON_STEPS,
+        meteo_dim=17,
+        use_weather_lstm=False,
+        use_edge_weights=args.graph_mode == "static",
+        graph_mode=args.graph_mode,
+        mask_offline_sources=False,
+        split_clocks=False,
+        residual_head=False,
+        use_future_meteo=True,
+    )
+    parameter_count = sum(parameter.numel() for parameter in model.parameters())
+    _log(f"model built parameters={parameter_count}")
+
+    output_dir.mkdir(parents=True, exist_ok=False)
+    fit_started = time.perf_counter()
+    fit_stream = _FitOutput(
+        total_epochs=epochs,
+        device=device,
+        fit_started=fit_started,
+    )
+    previous_stdout = sys.stdout
+    try:
+        sys.stdout = fit_stream
+        history = fit(
+            model,
+            train_limited,  # type: ignore[arg-type]
+            val_limited,  # type: ignore[arg-type]
+            device,
+            epochs=epochs,
+            patience=patience,
+            learning_rate=1e-3,
+            checkpoint_path=output_dir / "best.pt",
+            seed=args.seed,
+            loss_name="huber",
+            last_checkpoint_path=output_dir / "last.pt",
+            weight_decay=WEIGHT_DECAY,
+            grad_clip=GRAD_CLIP,
+            huber_delta=HUBER_DELTA,
+            prediction_horizon=HORIZON_STEPS,
+            mask_channel_index=None,
+            mask_is_missing=False,
+            static_adj=static_adjacency,
+            station_train_mean=None,
+            progress_every=args.progress_every,
+        )
+    finally:
+        sys.stdout = previous_stdout
+        fit_stream.flush()
+    if not history:
+        raise RuntimeError("training.fit returned no epoch history")
+    if len(fit_stream.history) != len(history):
+        raise RuntimeError("Could not parse all epoch progress from training.fit")
+
+    model.eval()
+    raw_predictions_z = _predict(
+        model,
+        val_loader_base,
+        device,
+        static_adjacency,
+    )
+    target_z, target_raw, target_mask = _collect_validation_targets(val_base)
+    if raw_predictions_z.shape != target_z.shape:
+        raise ValueError(
+            f"prediction shape {raw_predictions_z.shape} != target shape {target_z.shape}"
+        )
+    inverse_check_diff = _validate_target_inverse(
+        target_z,
+        target_raw,
+        target_mask,
+        mean,
+        std,
+    )
+    _log(f"inverse check passed (max abs diff {inverse_check_diff:.9g})")
+
+    eval_mask_path = built_dir / "eval_node_mask.npy"
+    eval_node_mask = np.load(eval_mask_path, mmap_mode="r")
+    valid = apply_eval_masks(
+        target_mask,
+        np.asarray(eval_node_mask, dtype=bool),
+    )
+    valid &= np.isfinite(target_raw)
+    raw_predictions = (
+        raw_predictions_z.astype(np.float64) * std + mean
+    ).astype(np.float32)
+
+    _log("saving validation predictions")
+    np.save(output_dir / "validation_predictions.npy", raw_predictions)
+    metrics = masked_validation_metrics(
+        target_raw,
+        raw_predictions,
+        valid,
+        step_hours=int(metadata["step_hours"]),
+    )
+    expected_cells = int(metadata["expected_val_cells"])
+    actual_cells = int(metrics["valid_cells"])
+    _log(f"valid_cells = {actual_cells} (expected {expected_cells})")
+    if actual_cells != expected_cells:
+        raise ValueError(
+            f"validation valid_cells={actual_cells}, expected {expected_cells}"
+        )
+
+    config = {
+        "dataset": args.dataset,
+        "graph_mode": args.graph_mode,
+        "meteo_mode": args.meteo_mode,
+        "seed": args.seed,
+        "device": str(device),
+        "batch_size": args.batch_size,
+        "epochs_requested": epochs,
+        "patience": patience,
+        "input_channels": 18,
+        "num_nodes": num_nodes,
+        "history_steps": HISTORY_STEPS,
+        "horizon_steps": HORIZON_STEPS,
+        "step_hours": int(metadata["step_hours"]),
+        "meteo_dim": 17,
+        "target_transform": "zscore",
+        "target_mean": mean,
+        "target_std": std,
+        "expected_val_cells": expected_cells,
+        "smoke": bool(args.smoke),
+        "model_config": {
+            "in_channels": 18,
+            "num_nodes": num_nodes,
+            "out_steps": HORIZON_STEPS,
+            "meteo_dim": 17,
+            "use_weather_lstm": False,
+            "use_edge_weights": args.graph_mode == "static",
+            "graph_mode": args.graph_mode,
+            "mask_offline_sources": False,
+            "split_clocks": False,
+            "residual_head": False,
+            "use_future_meteo": True,
+        },
+        "training": {
+            "loss": "huber",
+            "huber_delta": HUBER_DELTA,
+            "learning_rate": 1e-3,
+            "weight_decay": WEIGHT_DECAY,
+            "grad_clip": GRAD_CLIP,
+            "smoke_batch_limit": SMOKE_BATCH_LIMIT if args.smoke else None,
+        },
+    }
+    (output_dir / "config.json").write_text(
+        json.dumps(config, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    with (output_dir / "metrics.json").open("w", encoding="utf-8") as handle:
+        json.dump(metrics, handle, indent=2, sort_keys=True, allow_nan=True)
+        handle.write("\n")
+
+    _write_history(output_dir / "history.csv", history, fit_stream.history)
+    _write_loss_plot(output_dir / "loss_curves.png", history)
+
+    git_hash = _git_hash()
+    wall_seconds = time.perf_counter() - started_at
+    run_log = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "git_hash": git_hash,
+        "seed": args.seed,
+        "hyperparameters": config,
+        "metrics": metrics,
+        "wall_clock_seconds": wall_seconds,
+    }
+    (output_dir / "run_log.json").write_text(
+        json.dumps(run_log, indent=2, sort_keys=True, allow_nan=True) + "\n",
+        encoding="utf-8",
+    )
+
+    horizons = metrics["per_horizon_mae"]
+    horizon_summary = ", ".join(
+        f"{horizon}={float(value):.4f}"
+        for horizon, value in horizons.items()
+    )
+    _log(
+        f"summary MAE={float(metrics['masked_mae']):.4f} "
+        f"RMSE={float(metrics['masked_rmse']):.4f} "
+        f"R2={float(metrics['overall_r2']):.4f} "
+        f"valid_cells={actual_cells} per_horizon_MAE[{horizon_summary}]"
+    )
+    _log(f"total wall-clock time={wall_seconds:.1f}s output={output_dir}")
+
+
+def main() -> None:
+    default_device = "cuda" if torch.cuda.is_available() else "cpu"
+    parser = argparse.ArgumentParser(description="Train the isolated KnowAir E model.")
+    parser.add_argument(
+        "--dataset",
+        choices=("knowair_cone90", "knowair_cone45"),
+        required=True,
+    )
+    parser.add_argument(
+        "--graph-mode",
+        choices=("none", "static", "dynamic"),
+        default="dynamic",
+    )
+    parser.add_argument(
+        "--meteo-mode",
+        choices=("bundled",),
+        default="bundled",
+    )
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--epochs", type=int)
+    parser.add_argument("--progress-every", type=int, default=10)
+    parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--device", default=default_device)
+    args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error("--batch-size must be positive")
+    if args.epochs is not None and args.epochs < 1:
+        parser.error("--epochs must be positive")
+    _run(args)
+
+
+if __name__ == "__main__":
+    main()
+
+
+######## src\data_e\dataset_e.py ########
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import Dataset
+
+
+HISTORY_STEPS = 8
+HORIZON_STEPS = 8
+INPUT_CHANNELS = 18
+METEO_CHANNELS = 17
+
+
+class WindowedEDataset(Dataset[tuple[torch.Tensor, ...]]):
+    """Slice E history/forecast windows from split-local continuous arrays."""
+
+    def __init__(
+        self,
+        built_dir: str | Path,
+        split: str,
+        *,
+        allow_test: bool = False,
+    ) -> None:
+        normalized_split = "val" if split == "validation" else split
+        if normalized_split not in {"train", "val", "test"}:
+            raise ValueError(f"split must be train, val, or test; got {split!r}")
+        if normalized_split == "test" and not allow_test:
+            raise PermissionError(
+                "Dataset E test split is locked; pass allow_test=True explicitly."
+            )
+
+        self.built_dir = Path(built_dir)
+        self.split = normalized_split
+        split_dir = self.built_dir / normalized_split
+        if normalized_split == "val" and not split_dir.is_dir():
+            split_dir = self.built_dir / "validation"
+        self.split_dir = split_dir
+
+        self.x_features = np.load(
+            split_dir / "X_features.npy", mmap_mode="r"
+        )
+        self.f_meteo = np.load(split_dir / "F_meteo.npy", mmap_mode="r")
+        self.pm25_raw = np.load(split_dir / "PM25_raw.npy", mmap_mode="r")
+        self.m_mask = np.load(split_dir / "M_mask.npy", mmap_mode="r")
+        self.y_mask = np.load(split_dir / "Y_mask.npy", mmap_mode="r")
+        self.wind_graphs = np.load(
+            split_dir / "Wind_Graphs.npy", mmap_mode="r"
+        )
+        self.sample_start_indices = np.load(
+            split_dir / "sample_start_indices.npy", mmap_mode="r"
+        )
+
+        if self.x_features.ndim != 3:
+            raise ValueError(
+                f"X_features must have shape (T,N,{INPUT_CHANNELS}), "
+                f"got {self.x_features.shape}"
+            )
+        time_count, self.num_nodes, channel_count = self.x_features.shape
+        if channel_count != INPUT_CHANNELS:
+            raise ValueError(
+                f"X_features requires {INPUT_CHANNELS} channels, got {channel_count}"
+            )
+        if self.f_meteo.shape != (time_count, self.num_nodes, METEO_CHANNELS):
+            raise ValueError(
+                f"F_meteo must have shape "
+                f"(T,N,{METEO_CHANNELS}), got {self.f_meteo.shape}"
+            )
+        expected_node_shape = (time_count, self.num_nodes)
+        for name, array in (
+            ("PM25_raw", self.pm25_raw),
+            ("M_mask", self.m_mask),
+            ("Y_mask", self.y_mask),
+        ):
+            if array.shape != expected_node_shape:
+                raise ValueError(
+                    f"{name} must have shape {expected_node_shape}, got {array.shape}"
+                )
+        if self.wind_graphs.shape != (
+            time_count,
+            self.num_nodes,
+            self.num_nodes,
+        ):
+            raise ValueError(
+                "Wind_Graphs must have shape "
+                f"(T,N,N), got {self.wind_graphs.shape}"
+            )
+        if self.wind_graphs.dtype != np.uint8:
+            raise TypeError(
+                f"Wind_Graphs must be uint8, got {self.wind_graphs.dtype}"
+            )
+        if self.sample_start_indices.ndim != 1:
+            raise ValueError("sample_start_indices must be one-dimensional")
+        if not np.issubdtype(self.sample_start_indices.dtype, np.integer):
+            raise TypeError("sample_start_indices must contain integers")
+        if self.sample_start_indices.size:
+            final_start = (
+                time_count - HISTORY_STEPS - HORIZON_STEPS
+            )
+            if (
+                int(self.sample_start_indices.min()) < 0
+                or int(self.sample_start_indices.max()) > final_start
+            ):
+                raise ValueError(
+                    "sample_start_indices contain a window outside this split"
+                )
+
+    def __len__(self) -> int:
+        return int(self.sample_start_indices.size)
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, ...]:
+        start = int(self.sample_start_indices[index])
+        history_end = start + HISTORY_STEPS
+        target_end = history_end + HORIZON_STEPS
+        x = torch.from_numpy(
+            np.array(self.x_features[start:history_end], copy=True)
+        )
+        adjacency = torch.from_numpy(
+            np.array(
+                self.wind_graphs[start:history_end],
+                dtype=np.float32,
+                copy=True,
+            )
+        )
+        future_meteo = torch.from_numpy(
+            np.array(self.f_meteo[history_end:target_end], copy=True)
+        )
+        target = torch.from_numpy(
+            np.array(
+                self.x_features[history_end:target_end, :, 0],
+                copy=True,
+            )
+        )
+        mask = torch.from_numpy(
+            np.array(self.y_mask[history_end:target_end], dtype=np.float32, copy=True)
+        )
+        return x, adjacency, future_meteo, target, mask
+
+    def get_raw_target(self, index: int) -> np.ndarray:
+        """Return the raw-unit target window corresponding to an item."""
+        start = int(self.sample_start_indices[index])
+        target_start = start + HISTORY_STEPS
+        target_end = target_start + HORIZON_STEPS
+        return np.array(self.pm25_raw[target_start:target_end], copy=True)
+
+
+
+######## CHANGE_REPORT_E.md tail ########
+## Step "KnowAir builder" - 2026-12-01 09:14
+- Files changed: `src/data_e/knowair_graphs.py`, `scripts/data_e/build_knowair.py`, `tests/data_e/test_knowair_graphs.py`, `CHANGE_REPORT_E.md`
+- Per file:
+  - `src/data_e/knowair_graphs.py` | added Haversine distance/bearing, static Gaussian adjacency, 45/90-degree ERA5 east/north wind cones, window-start, and split-boundary helper functions | provides importable Dataset E graph and window primitives independently of Karachi code.
+  - `scripts/data_e/build_knowair.py` | added read-only KnowAir input loading, train-pooled cross-channel z-scoring, train/val/test continuous-array export, 184-node graphs, metadata/scaler/report generation, and overwrite refusal | creates the two separate cone variants with no windowed graph copies.
+  - `tests/data_e/test_knowair_graphs.py` | added east-wind sign, cone/distance/self-loop, symmetric static graph, and tiny split-boundary unit tests | documents the requested KnowAir graph and split invariants without running them.
+  - `CHANGE_REPORT_E.md` | appended this entry | records the actual new builder, helper, test, and storage choice.
+- Storage choice for windows/graphs: continuous per-split arrays are stored as `X_features.npy`, `F_meteo.npy`, `PM25_raw.npy`, `M_mask.npy`, `Y_mask.npy`, `timestamps.npy`, and `sample_start_indices.npy`; graphs are stored once per time step as `Wind_Graphs.npy` under each split, with no windowed graph or windowed history/target copies.
+- Shared Karachi files touched? none
+- Default (no-flag) behavior of Karachi A-F changed? no
+- Already present, not changed: `config.py`, existing Karachi source/scripts/tests/data/results, existing Beijing/KnowAir external inputs, and the Dataset E package skeleton.
+- Assumptions made or things not done:
+  - Window stride is 1, T_in = 8, T_out = 8, and the primary `split` column is used; `none` steps are excluded.
+  - PM2.5 is `KnowAir.npy[...,17]`, reordered to X channel 0; meteorology channels 0..16 follow in the original order.
+  - PM2.5 target and meteorology channels are all z-scored with train-pooled mean/std. Inverse data is stored by `scaler_stats.json` and is pure z*std+mean.
+  - The test suite is written but was not executed.
+- Possible risks or things I could not verify:
+  - The builder was not executed, so actual split sizes, exact scaler cross-check differences, edge counts, and static sigma/density were not runtime-verified.
+  - The script refuses output when either target cone folder already exists, so one existing folder prevents any partial build.
+
+## Step "KnowAir timestamp fix" - 2026-12-01 09:27
+- Files changed: `scripts/data_e/build_knowair.py`, `CHANGE_REPORT_E.md`
+- Per file:
+  - `scripts/data_e/build_knowair.py` | `build_cone_output` timestamp conversion | changed the UTC-aware pandas timestamp series to UTC-aware parsing, remove timezone localization, and store naive UTC `datetime64[ns]` values in `timestamps.npy`.
+- Shared Karachi files touched? none
+- Default (no-flag) behavior of Karachi A-F changed? no
+- Already present, not changed: all graph, split, scaler, window, and output logic outside the timestamp conversion.
+- Assumptions or not done: No runtime execution or test run was performed.
+- Risks or unverified: The conversion itself was not runtime-tested; the same split-lookup timestamp column now uses the updated UTC-aware/naive-UTC path.
+
+## Step "KnowAir static test fix" - 2026-12-01 09:35
+- Files changed: `tests/data_e/test_knowair_graphs.py`, `CHANGE_REPORT_E.md`
+- Per file:
+  - `tests/data_e/test_knowair_graphs.py` | `KnowAirGraphTests.test_static_graph_is_symmetric_and_cuts_off_at_300_km` | replaced the three-point toy with four points that have two distinct cutoff-distance values, and asserts symmetry, diagonal self-loops, zero beyond-cutoff entries, and positive-but-less-than-one within-cutoff entries.
+- Shared Karachi files touched? none
+- Default (no-flag) behavior of Karachi A-F changed? no
+- Already present, not changed: `src/data_e/knowair_graphs.py` and all other production or test files.
+- Assumptions or not done: The test was edited but not executed.
+- Risks or unverified: Runtime pass/fail of the updated toy coordinates was not verified.
+
+## Step "E-4 loader and runner"
+- Files changed: `src/data_e/dataset_e.py`, `scripts/data_e/run_e.py`, `tests/data_e/test_dataset_e.py`, `CHANGE_REPORT_E.md`
+- Per file:
+  - `src/data_e/dataset_e.py` | `WindowedEDataset` | loads split-local continuous arrays with read-only memory maps, slices history/target/weather/graph windows on demand, exposes raw target windows for evaluation, aliases `val` to `validation` when needed, and refuses test access unless `allow_test=True`.
+  - `scripts/data_e/run_e.py` | CLI, training, validation, reporting, and output helpers | adds the E-only graph-mode/data-loader setup, `fit` call, validation-only inverse check and evaluation, prediction and metrics outputs, timestamped training progress, run metadata, and loss plot.
+  - `tests/data_e/test_dataset_e.py` | `WindowedEDatasetTests` | adds synthetic checks for window shapes/alignment, history graph slices, raw target extraction, and explicit test-split protection.
+  - `CHANGE_REPORT_E.md` | this E-4 entry | records this task's file changes and validation limitations.
+- Shared Karachi files touched? none
+- Default (no-flag) behavior of Karachi A-F changed? no
+- Already present, not changed: shared `fit`, `run_epoch`, `masked_validation_metrics`, `apply_eval_masks`, `WindGatedSTGNN`, `phase3_pipeline.py`, and the KnowAir builder. The model's `x_history[..., 1:3]` read is only used when its weather predictor is enabled; this runner sets `use_weather_lstm=False`, and its fusion head accepts the configured 17 meteo channels.
+- Assumptions or not done: Normal runs default to 50 epochs; `--smoke` uses 2 epochs and at most 4 train/validation batches per epoch. The runner loads train and validation only and does not open the test split. The requested test was written but not run.
+- Risks or unverified: No commands or tests were run as instructed. The runner's compatibility with installed dependency versions, the actual built KnowAir metadata/scaler values, end-to-end training, metrics, and output artifacts remain unverified.
+
+## Step "Optional batch progress" - 2026-12-01 09:42
+- Files changed: `src/engine/training.py`, `scripts/data_e/run_e.py`, `tests/data_e/test_training_progress.py`, `CHANGE_REPORT_E.md`
+- Per file:
+  - `src/engine/training.py` | `run_epoch`, `fit` | appended optional `progress_every` controls and epoch context; enabled progress reports phase, epoch when supplied, batch count, running mean loss, elapsed time, and ETA; `fit` forwards the option to both passes.
+  - `scripts/data_e/run_e.py` | CLI and `_FitOutput` | added `--progress-every` (default 10), passed it to `fit`, and routes shared progress lines through timestamped output.
+  - `tests/data_e/test_training_progress.py` | `RunEpochProgressTests.test_progress_is_opt_in_and_does_not_change_returned_loss` | checks silent `None` mode, identical returned loss, and progress output when enabled.
+  - `CHANGE_REPORT_E.md` | this entry | records this task's file changes and validation limitations.
+- Shared Karachi files touched? `src/engine/training.py` only; additive optional parameters and opt-in progress code.
+- Default behavior of Karachi A-F changed? no
+- Already present, not changed: `scripts/run_phase2.py`, `src/engine/phase3_pipeline.py`, and existing Karachi call sites; they do not pass `progress_every`.
+- Assumptions or not done: `progress_every` is a percentage interval from 1 through 100; `None` disables progress. The test was added but not run.
+- Risks or unverified: No commands or tests were run as instructed. Runtime output formatting and the unchanged behavior claim were not verified by execution.
+
+## Step "E runner stdout recursion fix" - 2026-12-01 09:46
+- Files changed: `scripts/data_e/run_e.py`, `CHANGE_REPORT_E.md`
+- Per file:
+  - `scripts/data_e/run_e.py` | `_log`, `_FitOutput.write`, `_FitOutput.flush`, fit stdout redirection | captures and writes to the original real stdout, adds a re-entrancy fallback, ignores empty lines, retains partial lines until newline/flush, and restores `sys.stdout` in `finally` to prevent recursive logging.
+  - `CHANGE_REPORT_E.md` | this entry | records this fix and its validation limitations.
+- Shared Karachi files touched? none
+- Default behavior of Karachi A-F changed? no
+- Already present, not changed: `src/engine/training.py`, Karachi scripts, and other Dataset E files.
+- Assumptions or not done: `_REAL_STDOUT` captures `sys.__stdout__` at module import. No output behavior beyond the recursion fix was intentionally changed.
+- Risks or unverified: No commands or tests were run as instructed; the stdout redirection fix remains unverified at runtime.
+
+## Step "KnowAir persistence baselines" - 2026-12-01 10:17 +05:00
+- Files changed: `scripts/data_e/run_persistence_e.py` (new), `CHANGE_REPORT_E.md`
+- Per file:
+  - `scripts/data_e/run_persistence_e.py` | CLI, validation data loading, baseline evaluation, and output helpers | adds `persistence_t1` and `persistence_t24` for one or both KnowAir datasets; reads only the validation arrays, applies `eval_node_mask` before shared metrics, checks `valid_cells` against metadata, reports timestamped summaries, and refuses pre-existing output folders.
+  - `CHANGE_REPORT_E.md` | this entry | records this E-only addition and validation limitations.
+- Shared Karachi files touched? none
+- Already present, not changed: `src/engine/metrics_extra.py` metric helpers, KnowAir built data, model/training code, and all Karachi A-F files.
+- Default behavior of Karachi A-F changed? no
+- Assumptions: The builder's `validation` directory is accepted as an alias when `val` is absent; the script never loads the test split. Runtime seconds are recorded as `{"seconds": ...}` per baseline.
+- Risks: No commands or tests were run as instructed. Dataset metadata, validation arrays, output schemas, and metric results remain unverified.
+
+## Step "KnowAir Ridge baseline" - 2026-12-01 10:20 +05:00
+- Files changed: `scripts/data_e/run_ridge_e.py` (new), `CHANGE_REPORT_E.md`
+- Per file:
+  - `scripts/data_e/run_ridge_e.py` | CLI, split loading, feature assembly, fitting, validation, and output helpers | adds one Ridge model per station and horizon; selects alpha using the chronological tail of training windows, refits on observed training targets, checks validation inverse scaling, applies the eval-node mask before metrics, and writes predictions/metrics/alpha/timing outputs.
+  - `CHANGE_REPORT_E.md` | this entry | records this E-only addition and verification limits.
+- Shared Karachi files touched? none
+- Default behavior of Karachi A-F changed? no
+- Already present, not changed: `metrics_extra` evaluation helpers, KnowAir data/build artifacts, model/training code, and all Karachi A-F files.
+- Assumptions or not done: `val` is preferred, with the builder's `validation` directory accepted as a fallback. The last 15% of the ordered train-window list is held out for alpha selection; training-window targets are then refit over all observed rows. The script does not read the test split and does not use expm1.
+- Risks or unverified: No commands or tests were run as instructed. sklearn availability, the built data/scaler values, feature shapes at runtime, metrics, and generated outputs remain unverified.
+
+## Step "Beijing builder amendment" - 2026-12-01 10:30 +05:00
+- Files changed: `scripts/data_e/build_beijing.py` (new), `src/data_e/beijing_build.py`, `tests/data_e/test_beijing_build.py` (new), `CHANGE_REPORT_E.md`
+- Per file:
+  - `src/data_e/beijing_build.py` | scaler computation, split-array masks, metadata, cross-variant checks, and output reporting | makes observed target cells primary, records dense-graded masks separately, uses finite observed train `pm25_raw` for PM2.5 scaling, and asserts both validation counts match across variants.
+  - `scripts/data_e/build_beijing.py` | CLI entry point and console summary | builds all six Beijing variants from the specified inputs and presents per-variant observed/dense counts and validation observed share.
+  - `tests/data_e/test_beijing_build.py` | `TestBeijingBuild` cases | covers nested station sets, directed/calm wind graphs, observed/dense masks and counts, and burst invariance of targets and Y masks.
+  - `CHANGE_REPORT_E.md` | this entry | records this amendment.
+- Shared Karachi files touched? none
+- Default (no-flag) behavior of Karachi A-F changed? no
+- Already present, not changed: `src/data_e/knowair_graphs.py`, the Beijing input parquet/CSV/scaler/handoff files, and all Karachi A-F files.
+- Assumptions made or things not done: Observed PM2.5 scaler values are selected where `pm25_observed_mask == 1` and `pm25_raw` is finite; dense `pm25_wang_interp` statistics are recorded as a diagnostic only, not asserted against the scaler source.
+- Possible risks or things I could not verify: No scripts or tests were run as instructed. The exact source schema, scaler comparisons, generated output values, and test execution remain unverified.
+
+## Step "Beijing builder" - 2026-12-01 17:50 +05:00
+- Files changed: `CHANGE_REPORT_E.md` only
+- Per file:
+  - `scripts/data_e/build_beijing.py` | already present; not modified | the requested path exists, and the instruction prohibited editing existing files.
+  - `src/data_e/beijing_build.py` | already present; not modified | the requested path exists, and the instruction prohibited editing existing files.
+  - `tests/data_e/test_beijing_build.py` | already present; not modified | the requested path exists, and the instruction prohibited editing existing files.
+  - `CHANGE_REPORT_E.md` | appended this entry | records the existing files and the changes that could not be made under the new-files-only restriction.
+- Files written per split and top-level: none; the builder was not run. Its existing implementation is configured to write the train/validation/test arrays and top-level files listed in the preceding Beijing builder entry.
+- Shared Karachi files touched? none in this step.
+- Default (no-flag) behavior of Karachi A-F changed? no; no code files were changed.
+- Already present, not changed: the three requested Beijing builder files and `src/data_e/knowair_graphs.py`.
+- Assumptions made or things not done: The current builder/helper/test files were treated as existing and therefore out of scope for editing. On inspection, `beijing_build.py` metadata does not include the newly specified `loss_scope: "targets_only"` field, and the existing test does not explicitly assert the full-array relation `imputed_flag = 1 - M_mask`; these requested details were not added because doing so requires editing existing files.
+- Possible risks or things I could not verify: No scripts or tests were run. No Beijing output folders were generated in this step, and runtime behavior against the input dataset remains unverified.
+
+## Step "Beijing builder split-check fix" - 2026-12-02 00:18 +05:00
+- Files changed: `src/data_e/beijing_build.py`, `tests/data_e/test_beijing_build.py`, `CHANGE_REPORT_E.md`
+- Root cause: `SPLITS` is `("train", "validation", "test")`, matching the input category values after string conversion. Before the fix, `labels` at lines 178-182 contained full split names, but `expected_labels` used `np.full(..., dtype=str)` at line 186. Bare NumPy `str` selects a one-character Unicode width there, so `"validation"` became `"v"` (and the other names their first character); `np.array_equal(labels, expected_labels)` consequently returned false even though the time-ordered blocks were correct.
+- Per file:
+  - `src/data_e/beijing_build.py` | `pivot_beijing_frame` and `build_variant_arrays` | converts split values to Python strings and validates their run-length sequence against the ordered `SPLITS` tuple, avoiding fixed-width NumPy label arrays while still rejecting missing, reordered, or interleaved blocks; keeps the hourly-grid check.
+  - `tests/data_e/test_beijing_build.py` | synthetic split-frame helper and pivot tests | covers correct order, swapped validation/test rejection, and category-typed split acceptance.
+  - `CHANGE_REPORT_E.md` | this entry | records the cause and changes.
+- Other fragile places found and fixed: Categorical split values are normalized to strings before group/reindex; split labels remain object strings for downstream split selection. No other change was needed: timestamp parsing already uses `utc=True`, `node_idx` is converted to `int64`, split reindexing occurs after string normalization, and dense PM2.5 NaNs are preserved/handled with finite masks and guarded `nanmax`/`nanmin`.
+- Shared Karachi files touched? none
+- Default (no-flag) behavior of Karachi A-F changed? no
+- Possible risks or things I could not verify: Tests and the builder were not run as instructed. The exact behavior of the supplied parquet was not re-executed; the report's failure explanation is based on the prior `np.full(..., dtype=str)` implementation and the supplied verified split facts.
+
+## Step "Dataset E report exporter" - 2026-12-02
+- Files changed: `scripts/data_e/export_report_data_e.py` (new), `CHANGE_REPORT_E.md` (appended)
+- Per file:
+  - `scripts/data_e/export_report_data_e.py` | run discovery, metadata loading, validation scoring, CSV generation, and README generation | collates the requested Dataset E reports without modifying source results or loading test-split arrays.
+  - `scripts/data_e/export_report_data_e.py` | `_error_groups`, `_target_arrays`, `_prediction_sample` | handles group-mask dimensions and UTC timestamps, uses non-overlapping PM2.5 bins, and indexes observation masks per station.
+  - `scripts/data_e/export_report_data_e.py` | `_discover_runs`, `_run_time_rows`, `_build_epochs`, `_build_graph_tables`, `_write_readme` | includes direct baseline folders, records incomplete/missing inputs and available predictions, and emits the requested run, station, graph, and history details.
+  - `CHANGE_REPORT_E.md` | this entry | records the exporter and its limits.
+- Shared Karachi files touched? none.
+- Default behavior of Karachi A-F changed? no.
+- Already present, not changed: Dataset E runner and dataset/metric helpers; result folders, built metadata and train/validation artifacts, and KnowAir station metadata were read-only inputs.
+- Assumptions or not done: The exporter follows the requested `results_data_e/<dataset>/<model>` layouts and writes CSV/TXT only under `results_data_e/report_data/`. Test arrays were not opened, so test date ranges and raw PM2.5 statistics are intentionally blank. Peak GPU memory and parameter count remain blank if no source log records them.
+- Risks or unverified: The exporter and tests were not run, as instructed; generated table contents, runtime compatibility, and total output size remain unverified.

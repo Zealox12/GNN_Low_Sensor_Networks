@@ -116,7 +116,7 @@ def main() -> None:
                 f"{checkpoint_path.name} records loss={checkpoint.get('loss_name')!r}, "
                 f"expected {expected_loss!r}"
             )
-        model = WindGatedSTGNN(**checkpoint["model_config"]).to(device)
+        model = WindGatedSTGNN.from_config(checkpoint["model_config"]).to(device)
         model.load_state_dict(checkpoint["model_state_dict"])
         model.eval()
         batch_predictions: list[np.ndarray] = []

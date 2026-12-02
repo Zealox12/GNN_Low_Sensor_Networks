@@ -7,6 +7,8 @@ from scripts.build_variants import reconstruct_wind_graphs
 from src.engine.graph_builder import (
     adjacency_to_edge_index,
     batched_adjacency_to_edge_index,
+    batched_weighted_adjacency_to_edge_index,
+    static_distance_adjacency,
 )
 
 
@@ -49,6 +51,43 @@ class GraphBuilderTests(unittest.TestCase):
         adjacency = torch.zeros((2, 24, 5, 5), dtype=torch.int8)
         edge_index = batched_adjacency_to_edge_index(adjacency)
         self.assertEqual(tuple(edge_index.shape), (2, 0))
+
+    def test_static_distance_graph_is_gaussian_symmetric_and_float32(self) -> None:
+        coordinates = np.array(
+            [[24.9, 67.0], [24.91, 67.0], [24.92, 67.01]], dtype=np.float64
+        )
+        adjacency = static_distance_adjacency(coordinates)
+
+        self.assertEqual(adjacency.dtype, np.float32)
+        self.assertTrue(np.allclose(adjacency, adjacency.T))
+        self.assertTrue(np.array_equal(np.diag(adjacency), np.ones(3)))
+        self.assertTrue(np.all((adjacency > 0) & (adjacency <= 1)))
+
+    def test_weighted_edges_preserve_continuous_adjacency_values(self) -> None:
+        adjacency = torch.tensor(
+            [[[[1.0, 0.4], [0.2, 1.0]]]], dtype=torch.float32
+        )
+        edge_index, edge_attr = batched_weighted_adjacency_to_edge_index(adjacency)
+
+        self.assertTrue(
+            torch.equal(edge_index, torch.tensor([[0, 0, 1, 1], [0, 1, 0, 1]]))
+        )
+        self.assertTrue(
+            torch.equal(edge_attr.squeeze(-1), torch.tensor([1.0, 0.4, 0.2, 1.0]))
+        )
+
+    def test_weighted_edges_drop_zero_weight_entries(self) -> None:
+        adjacency = torch.tensor(
+            [[[[1.0, 0.0], [0.25, 1.0]]]], dtype=torch.float32
+        )
+        edge_index, edge_attr = batched_weighted_adjacency_to_edge_index(adjacency)
+
+        self.assertTrue(
+            torch.equal(edge_index, torch.tensor([[0, 1, 1], [0, 0, 1]]))
+        )
+        self.assertTrue(
+            torch.equal(edge_attr.squeeze(-1), torch.tensor([1.0, 0.25, 1.0]))
+        )
 
 
 if __name__ == "__main__":

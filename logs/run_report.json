@@ -1,0 +1,583 @@
+{
+  "started_utc": "2026-11-15T22:31:17.209348+00:00",
+  "status": "SUCCESS",
+  "stages": {
+    "5 discover files": {
+      "status": "OK",
+      "seconds": 105.2
+    },
+    "6 load PM2.5": {
+      "status": "OK",
+      "seconds": 1.06
+    },
+    "7 load stations + weather": {
+      "status": "OK",
+      "seconds": 1.03
+    },
+    "8 raw audit": {
+      "status": "OK",
+      "seconds": 0.05
+    },
+    "13 build KDD_Dense": {
+      "status": "OK",
+      "seconds": 2.8
+    },
+    "14 lesion": {
+      "status": "OK",
+      "seconds": 0.02
+    },
+    "15 build KDD_Sparse": {
+      "status": "OK",
+      "seconds": 0.33
+    },
+    "16 export check": {
+      "status": "OK",
+      "seconds": 0.01
+    },
+    "17 leakage + integrity audit": {
+      "status": "OK",
+      "seconds": 3.6
+    },
+    "18 comparison": {
+      "status": "OK",
+      "seconds": 0.01
+    },
+    "19 plots": {
+      "status": "OK",
+      "seconds": 0.95
+    },
+    "20 manifest": {
+      "status": "OK",
+      "seconds": 0.04
+    }
+  },
+  "metrics": {
+    "files": {
+      "aq": [
+        "/kaggle/input/datasets/syedhamzaraza/kdd-cup-2018-raw-beijing/beijing_17_18_aq.csv"
+      ],
+      "meo": [
+        "/kaggle/input/datasets/syedhamzaraza/kdd-cup-2018-raw-beijing/beijing_17_18_meo.csv"
+      ],
+      "stations": [
+        "/kaggle/input/datasets/syedhamzaraza/kdd-cup-2018-raw-beijing/Beijing_AirQuality_Stations_en.csv",
+        "/kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/data_A_baseline/stations_selected.csv",
+        "/kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/data_B_log_transform/stations_selected.csv",
+        "/kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/data_C_clipped_log_transform/stations_selected.csv",
+        "/kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/data_D_zero_filled_masked/stations_selected.csv",
+        "/kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/data_F_diurnal_wind_uv/stations_selected.csv",
+        "/kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/data_bam_overlapping_sensors/overlapping_stations_meta.csv",
+        "/kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/stations_candidates.csv",
+        "/kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/stations_candidates_bam_era.csv",
+        "/kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/stations_selected.csv"
+      ]
+    },
+    "raw_audit": {
+      "T": 9482,
+      "N": 34,
+      "window": [
+        "2017-01-01 14:00:00",
+        "2018-01-31 15:00:00"
+      ],
+      "overall_missing_share": 0.13664590493442683,
+      "stations_below_75pct_own_coverage": 3,
+      "gap_stats": {
+        "n_gaps": 8285,
+        "median_h": 1.0,
+        "mean_h": 5.317199758599879,
+        "p90_h": 6.0,
+        "max_h": 2148,
+        "share_gaps_lt3h": 0.7367531683765842
+      }
+    },
+    "dense": {
+      "shapes": {
+        "X_features": [
+          9482,
+          34,
+          7
+        ],
+        "M_mask": [
+          9482,
+          34
+        ],
+        "Wind_Graphs": [
+          9482,
+          34,
+          34
+        ],
+        "Wind_UV": [
+          9482,
+          34,
+          2
+        ]
+      },
+      "mask": {
+        "convention": "1 = real reading, 0 = missing",
+        "n_valid": 278335,
+        "n_missing": 44053,
+        "missing_share": 0.13664591312408447,
+        "missing_share_per_split": {
+          "train": 0.17884141206741333,
+          "validation": 0.04188382625579834,
+          "test": 0.03453761339187622
+        }
+      },
+      "split": {
+        "method": "chronological contiguous; no shuffle",
+        "proportions": {
+          "train": 0.7,
+          "validation": 0.15,
+          "test": 0.15
+        },
+        "boundaries_hour_indices": {
+          "train": [
+            0,
+            6637
+          ],
+          "validation": [
+            6637,
+            8059
+          ],
+          "test": [
+            8059,
+            9482
+          ]
+        },
+        "counts_hours": {
+          "train": 6637,
+          "validation": 1422,
+          "test": 1423
+        },
+        "window_sample_counts": {
+          "train": 6590,
+          "validation": 1375,
+          "test": 1376
+        },
+        "window_start": "2017-01-01 14:00:00",
+        "window_end": "2018-01-31 15:00:00",
+        "lookback": 24,
+        "horizon": 24
+      },
+      "pm25": {
+        "transform": {
+          "variant": "C",
+          "transform": "log1p",
+          "q1": 20.0,
+          "q3": 87.0,
+          "iqr": 67.0,
+          "clip_upper": 288.0,
+          "mean": 3.7336435234672205,
+          "std": 0.9735372157531373,
+          "constant_or_empty": false
+        },
+        "normalization_stats_fit_on": "training split only",
+        "dataset_C_clipping": "train-fitted Q3+3*IQR bound (fitted on training data only) applied to PM2.5 inputs AND Y_target of every split (train, validation, test) before log1p; Y_target_raw / PM25_raw are never clipped",
+        "inverse": "A: x=z*std+mean; B/C: x=expm1(z*std+mean); no inverse clipping"
+      },
+      "zscore_check_on_train": {
+        "train_mean": 2.39954503193721e-09,
+        "train_std": 0.9999999931851323
+      },
+      "graph": {
+        "edge_rule": "downwind cone half-angle 45 deg",
+        "self_loops": true,
+        "wind_direction_convention": "meteorological, direction wind comes FROM",
+        "mean_out_degree_excl_self": 9.399565120289838,
+        "max_possible": 33,
+        "edge_density": 0.28483530667544965,
+        "share_hours_with_no_edges": 0.0
+      }
+    },
+    "lesion": {
+      "seed": 42,
+      "selected_stations": [
+        "beibuxinqu_aq",
+        "mentougou_aq",
+        "pinggu_aq",
+        "tiantan_aq",
+        "yungang_aq"
+      ],
+      "dropped_stations": [
+        "aotizhongxin_aq",
+        "badaling_aq",
+        "daxing_aq",
+        "dingling_aq",
+        "donggaocun_aq",
+        "dongsi_aq",
+        "dongsihuan_aq",
+        "fangshan_aq",
+        "fengtaihuayuan_aq",
+        "guanyuan_aq",
+        "gucheng_aq",
+        "huairou_aq",
+        "liulihe_aq",
+        "miyun_aq",
+        "miyunshuiku_aq",
+        "nansanhuan_aq",
+        "nongzhanguan_aq",
+        "pingchang_aq",
+        "qianmen_aq",
+        "shunyi_aq",
+        "tongzhou_aq",
+        "wanliu_aq",
+        "wanshouxigong_aq",
+        "xizhimenbei_aq",
+        "yanqin_aq",
+        "yizhuang_aq",
+        "yongdingmennei_aq",
+        "yongledian_aq",
+        "yufa_aq"
+      ],
+      "karachi_target": {
+        "n_missing": 7698,
+        "n_total": 47520,
+        "share": 0.1619949494949495
+      },
+      "injection": {
+        "mode": "burst",
+        "burst_mean_h": 24,
+        "target_share": 0.1619949494949495,
+        "T": 9482,
+        "N": 5,
+        "target_missing_cells": 7680,
+        "native_missing_cells": 5429,
+        "injected_cells": 2251,
+        "achieved_missing_cells": 7680,
+        "achieved_share": 0.16199114110947058,
+        "n_injected_runs": 90,
+        "injected_run_len_mean": 25.011111111111113,
+        "injected_run_len_max": 112
+      },
+      "geometry": {
+        "dense_mean_pairwise_km": 43.654664804224346,
+        "sparse_mean_pairwise_km": 46.13040819638782,
+        "dense_mean_nearest_neighbour_km": 9.30068602273499,
+        "sparse_mean_nearest_neighbour_km": 26.581125680084643
+      },
+      "weather_untouched": true
+    },
+    "sparse": {
+      "shapes": {
+        "X_features": [
+          9482,
+          5,
+          7
+        ],
+        "M_mask": [
+          9482,
+          5
+        ],
+        "Wind_Graphs": [
+          9482,
+          5,
+          5
+        ],
+        "Wind_UV": [
+          9482,
+          5,
+          2
+        ]
+      },
+      "mask": {
+        "convention": "1 = real reading, 0 = missing",
+        "n_valid": 39730,
+        "n_missing": 7680,
+        "missing_share": 0.16199111938476562,
+        "missing_share_per_split": {
+          "train": 0.1946060061454773,
+          "validation": 0.07285511493682861,
+          "test": 0.09894591569900513
+        }
+      },
+      "split": {
+        "method": "chronological contiguous; no shuffle",
+        "proportions": {
+          "train": 0.7,
+          "validation": 0.15,
+          "test": 0.15
+        },
+        "boundaries_hour_indices": {
+          "train": [
+            0,
+            6637
+          ],
+          "validation": [
+            6637,
+            8059
+          ],
+          "test": [
+            8059,
+            9482
+          ]
+        },
+        "counts_hours": {
+          "train": 6637,
+          "validation": 1422,
+          "test": 1423
+        },
+        "window_sample_counts": {
+          "train": 6590,
+          "validation": 1375,
+          "test": 1376
+        },
+        "window_start": "2017-01-01 14:00:00",
+        "window_end": "2018-01-31 15:00:00",
+        "lookback": 24,
+        "horizon": 24
+      },
+      "pm25": {
+        "transform": {
+          "variant": "C",
+          "transform": "log1p",
+          "q1": 19.0,
+          "q3": 81.0,
+          "iqr": 62.0,
+          "clip_upper": 267.0,
+          "mean": 3.706749199991308,
+          "std": 0.9561628544091033,
+          "constant_or_empty": false
+        },
+        "normalization_stats_fit_on": "training split only",
+        "dataset_C_clipping": "train-fitted Q3+3*IQR bound (fitted on training data only) applied to PM2.5 inputs AND Y_target of every split (train, validation, test) before log1p; Y_target_raw / PM25_raw are never clipped",
+        "inverse": "A: x=z*std+mean; B/C: x=expm1(z*std+mean); no inverse clipping"
+      },
+      "zscore_check_on_train": {
+        "train_mean": 4.425968800739313e-09,
+        "train_std": 0.9999999947919156
+      },
+      "graph": {
+        "edge_rule": "downwind cone half-angle 45 deg",
+        "self_loops": true,
+        "wind_direction_convention": "meteorological, direction wind comes FROM",
+        "mean_out_degree_excl_self": 1.1826407930816283,
+        "max_possible": 4,
+        "edge_density": 0.29566019827040707,
+        "share_hours_with_no_edges": 0.0016874077198903185
+      }
+    },
+    "comparison": {
+      "KDD_Dense": {
+        "protocol": "Dataset C",
+        "stations": 34,
+        "hours": 9482,
+        "missing_%": 13.665,
+        "train/val/test hours": "6637/1422/1423",
+        "windows train/val/test": "6590/1375/1376",
+        "graph_edge_density": 0.2848,
+        "mean_out_degree": 9.4,
+        "hours_with_no_edges_%": 0.0,
+        "pm25_clip_upper": 288.0
+      },
+      "KDD_Sparse": {
+        "protocol": "Dataset D",
+        "stations": 5,
+        "hours": 9482,
+        "missing_%": 16.199,
+        "train/val/test hours": "6637/1422/1423",
+        "windows train/val/test": "6590/1375/1376",
+        "graph_edge_density": 0.2957,
+        "mean_out_degree": 1.183,
+        "hours_with_no_edges_%": 0.17,
+        "pm25_clip_upper": 267.0
+      }
+    },
+    "persistence": [
+      {
+        "dataset": "KDD_Dense",
+        "split": "test",
+        "horizon_h": 1,
+        "n_eval": 45185,
+        "MAE_ugm3": 6.971207259046143,
+        "RMSE_ugm3": 13.451473035024645
+      },
+      {
+        "dataset": "KDD_Dense",
+        "split": "test",
+        "horizon_h": 6,
+        "n_eval": 45176,
+        "MAE_ugm3": 20.738334513901187,
+        "RMSE_ugm3": 36.054039593766255
+      },
+      {
+        "dataset": "KDD_Dense",
+        "split": "test",
+        "horizon_h": 12,
+        "n_eval": 45163,
+        "MAE_ugm3": 29.08374111551491,
+        "RMSE_ugm3": 47.197294815140424
+      },
+      {
+        "dataset": "KDD_Dense",
+        "split": "test",
+        "horizon_h": 24,
+        "n_eval": 45144,
+        "MAE_ugm3": 37.46637426900585,
+        "RMSE_ugm3": 56.64281403731877
+      },
+      {
+        "dataset": "KDD_Sparse",
+        "split": "test",
+        "horizon_h": 1,
+        "n_eval": 6187,
+        "MAE_ugm3": 6.206723775658639,
+        "RMSE_ugm3": 13.03093384170187
+      },
+      {
+        "dataset": "KDD_Sparse",
+        "split": "test",
+        "horizon_h": 6,
+        "n_eval": 6185,
+        "MAE_ugm3": 18.673888439773645,
+        "RMSE_ugm3": 33.651382162145985
+      },
+      {
+        "dataset": "KDD_Sparse",
+        "split": "test",
+        "horizon_h": 12,
+        "n_eval": 6188,
+        "MAE_ugm3": 26.512443438914026,
+        "RMSE_ugm3": 44.1073223212761
+      },
+      {
+        "dataset": "KDD_Sparse",
+        "split": "test",
+        "horizon_h": 24,
+        "n_eval": 6182,
+        "MAE_ugm3": 34.17777418311226,
+        "RMSE_ugm3": 51.98263745922988
+      }
+    ]
+  },
+  "audit": {
+    "KDD_Dense: splits contiguous, ordered, cover all hours": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Dense: no timestamp overlap between splits, strictly increasing": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Dense: every window (history+target) inside its own split": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Dense: LEAKAGE TEST - stats unchanged when val/test data is corrupted": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Dense: LEAKAGE TEST - train PM2.5 fill independent of val/test": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Dense: M_mask == finite(raw PM2.5)": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Dense: imputed_flag channel == 1 - M_mask": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Dense: Y_target NaN <-> Y_mask==0 in all splits": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Dense: train z-score of valid readings has mean 0 / std 1": {
+      "pass": true,
+      "detail": "{'train_mean': 2.39954503193721e-09, 'train_std': 0.9999999931851323}"
+    },
+    "KDD_Dense: graph has self loops, binary": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: splits contiguous, ordered, cover all hours": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: no timestamp overlap between splits, strictly increasing": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: every window (history+target) inside its own split": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: LEAKAGE TEST - stats unchanged when val/test data is corrupted": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: LEAKAGE TEST - train PM2.5 fill independent of val/test": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: M_mask == finite(raw PM2.5)": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: imputed_flag channel == 1 - M_mask": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: missing PM2.5 is exactly 0.0, valid is not forced to 0": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: Y_target NaN <-> Y_mask==0 in all splits": {
+      "pass": true,
+      "detail": ""
+    },
+    "KDD_Sparse: train z-score of valid readings has mean 0 / std 1": {
+      "pass": true,
+      "detail": "{'train_mean': 4.425968800739313e-09, 'train_std': 0.9999999947919156}"
+    },
+    "KDD_Sparse: graph has self loops, binary": {
+      "pass": true,
+      "detail": ""
+    },
+    "SPARSE: surviving PM2.5 values are IDENTICAL to the dense raw values": {
+      "pass": true,
+      "detail": ""
+    },
+    "SPARSE: weather identical to the dense subset (only PM2.5 was lesioned)": {
+      "pass": true,
+      "detail": ""
+    },
+    "SPARSE: exactly N_SPARSE stations": {
+      "pass": true,
+      "detail": ""
+    },
+    "SPARSE: missing cell count equals the Karachi-share target EXACTLY": {
+      "pass": true,
+      "detail": "7680 vs 7680"
+    },
+    "SPARSE: own statistics (not copied from dense)": {
+      "pass": true,
+      "detail": ""
+    },
+    "SPARSE: no station has an empty train/val/test split": {
+      "pass": true,
+      "detail": "{'train': 5078, 'validation': 1194, 'test': 1130}"
+    },
+    "DENSE: same time grid as SPARSE": {
+      "pass": true,
+      "detail": ""
+    }
+  },
+  "warnings": [
+    "WARNING: cannot read /kaggle/input/notebooks/syedhamzaraza/01-data-pipeline-latest-1/data/processed/eda_bam/calibration_leave_one_sensor_out.csv (EmptyDataError: No columns to parse from file) - skipped",
+    "WARNING: 6475 duplicate (station,time) AQ rows - keeping the last",
+    "WARNING: 781 hours absent from the AQ files were added as all-NaN rows",
+    "WARNING: 2 PM2.5 values outside (0, 1000) set to NaN",
+    "WARNING: expected 35 stations but found 34",
+    "WARNING: report-only fault flags (nothing dropped) on 10 stations:\n       station_id  stuck_runs_ge_thr  sat_runs_ge_thr  pm25_max\n      dingling_aq                  2                0     508.0\n    donggaocun_aq                  0                1    1000.0\nfengtaihuayuan_aq                  1                0     670.0\n         miyun_aq                  1                0     503.0\n   miyunshuiku_aq     "
+  ],
+  "environment": {
+    "python": "3.13.18",
+    "numpy": "2.1.3",
+    "pandas": "2.3.3",
+    "platform": "Linux-6.18.55+-x86_64-with-glibc2.39",
+    "seed": 42,
+    "kaggle": true
+  },
+  "finished_utc": "2026-11-15T22:33:13.266692+00:00"
+}

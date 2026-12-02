@@ -1,3 +1,5 @@
+import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -6,12 +8,14 @@ import numpy as np
 import torch
 
 from scripts.run_phase2 import (
+    _load_phase2_data_settings,
     evaluate_split,
     forecast_timestamps,
     metric_rows,
     model_config,
     seed_metric_summaries,
 )
+from src.engine.metrics_extra import invert_target
 
 
 class _EvaluationDataset(torch.utils.data.Dataset):
@@ -44,6 +48,160 @@ class _ZeroPredictionModel:
 
 
 class Phase2MetricTests(unittest.TestCase):
+    def test_variant_legacy_target_transforms_and_optional_scaler_file(self) -> None:
+        expected = {
+            "A": ("zscore", 10.0, 2.0),
+            "B": ("log1p_zscore", 11.0, 3.0),
+            "C": ("log1p_zscore", 12.0, 4.0),
+        }
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            for variant, (target_transform, mean, std) in expected.items():
+                with self.subTest(variant=variant):
+                    data_dir = root / f"data_{variant}"
+                    data_dir.mkdir()
+                    (data_dir / "metadata.json").write_text(
+                        json.dumps(
+                            {
+                                "variant": variant,
+                                "pm25": {
+                                    "transform": {"mean": mean, "std": std}
+                                },
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    (
+                        metadata,
+                        metadata_path,
+                        loaded_variant,
+                        loaded_mean,
+                        loaded_std,
+                        loaded_transform,
+                    ) = _load_phase2_data_settings(data_dir, variant)
+                    self.assertTrue(metadata)
+                    self.assertIsNotNone(metadata_path)
+                    self.assertEqual(loaded_variant, variant)
+                    self.assertEqual(loaded_mean, mean)
+                    self.assertEqual(loaded_std, std)
+                    self.assertEqual(loaded_transform, target_transform)
+                    if variant == "A":
+                        np.testing.assert_array_equal(
+                            invert_target(
+                                np.array([2.0]), 0.0, 1.0, loaded_transform
+                            ),
+                            np.array([2.0]),
+                        )
+
+    def test_scaler_stats_override_legacy_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            data_dir = Path(temporary_directory) / "data_A_baseline"
+            data_dir.mkdir()
+            (data_dir / "metadata.json").write_text(
+                json.dumps(
+                    {
+                        "variant": "A",
+                        "pm25": {
+                            "transform": {"mean": 3.0, "std": 2.0}
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "scaler_stats.json").write_text(
+                json.dumps(
+                    {
+                        "variant": "A",
+                        "target_transform": "zscore",
+                        "mean": 8.0,
+                        "std": 5.0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (
+                metadata,
+                metadata_path,
+                variant,
+                mean,
+                std,
+                target_transform,
+            ) = _load_phase2_data_settings(data_dir, "A")
+        self.assertTrue(metadata)
+        self.assertIsNotNone(metadata_path)
+        self.assertEqual(variant, "A")
+        self.assertEqual((mean, std), (8.0, 5.0))
+        self.assertEqual(target_transform, "zscore")
+
+    def test_variant_c_uses_metadata_training_transform_stats(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            data_dir = Path(temporary_directory) / "data_C_clipped_log_transform"
+            data_dir.mkdir()
+            (data_dir / "metadata.json").write_text(
+                json.dumps(
+                    {
+                        "variant": "C",
+                        "pm25": {
+                            "transform": {"mean": 3.75, "std": 0.95}
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (data_dir / "scaler_stats.json").write_text(
+                json.dumps(
+                    {
+                        "variant": "C",
+                        "target_transform": "zscore",
+                        "mean": 51.0,
+                        "std": 49.0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (
+                _,
+                _,
+                variant,
+                mean,
+                std,
+                target_transform,
+            ) = _load_phase2_data_settings(data_dir, "C")
+        self.assertEqual(variant, "C")
+        self.assertEqual((mean, std), (3.75, 0.95))
+        self.assertEqual(target_transform, "log1p_zscore")
+        restored = invert_target(np.array([-5.0]), mean, std, target_transform)
+        np.testing.assert_allclose(restored, np.expm1(-1.0))
+
+    def test_scaler_stats_can_supply_stats_without_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            data_dir = Path(temporary_directory) / "data_A_baseline"
+            data_dir.mkdir()
+            (data_dir / "scaler_stats.json").write_text(
+                json.dumps(
+                    {
+                        "variant": "A",
+                        "target_transform": "zscore",
+                        "mean": 8.0,
+                        "std": 5.0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (
+                metadata,
+                metadata_path,
+                variant,
+                mean,
+                std,
+                target_transform,
+            ) = _load_phase2_data_settings(data_dir, "A")
+        self.assertEqual(metadata, {})
+        self.assertIsNone(metadata_path)
+        self.assertEqual(variant, "A")
+        self.assertEqual((mean, std), (8.0, 5.0))
+        self.assertEqual(target_transform, "zscore")
+
     def test_isolated_regression_can_skip_missing_raw_baseline_extract(self) -> None:
         raw_targets = np.zeros((1, 24, 5), dtype=np.float32)
         timestamps = np.array([1_700_000_000_000_000_000], dtype=np.int64)

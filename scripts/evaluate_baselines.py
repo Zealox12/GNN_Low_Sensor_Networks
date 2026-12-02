@@ -9,12 +9,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from config import DATA_DIR
+from config import DATA_DIR, RESULTS_DIR
 from src.engine.handoff_dataset import require_development_split
 from src.engine.target_transforms import inverse_transform, load_target_transform
 
 DEFAULT_DATA_DIR = DATA_DIR
-DEFAULT_OUTPUT_DIR = Path("results")
+DEFAULT_OUTPUT_DIR = RESULTS_DIR
 BASELINE_NAMES = ("last_value", "same_hour_yesterday", "train_mean")
 
 

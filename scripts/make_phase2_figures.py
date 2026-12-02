@@ -20,14 +20,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from config import VARIANT_DATA_DIRS
+from config import RESULTS_DIR, VARIANT_DATA_DIRS
 from src.engine.handoff_dataset import HandoffDataset
 from src.engine.target_transforms import inverse_transform
 from src.models.wind_gated_stgnn import WindGatedSTGNN
 
 
 PHASE_DIR = PROJECT_ROOT / "results" / "phase2"
-FIGURE_DIR = PHASE_DIR / "figures"
+FIGURE_DIR = RESULTS_DIR / "phase2" / "figures"
 RAW_PATH = PROJECT_ROOT / "data" / "processed" / "stages" / "stage1_raw_pre_test.csv"
 METRIC_PATH = PHASE_DIR / "metrics_mae_rmse_r2.csv"
 WEATHER_MODE = "oracle future weather (ERA5 actuals)"
@@ -989,7 +989,7 @@ def evaluate_train_mae(variant: str) -> tuple[float, int]:
         raise ValueError(f"Unexpected run device/seed in {output_dir / 'config.json'}")
     transform = config["target_transform"]
     checkpoint = torch.load(output_dir / "best.pt", map_location="cpu")
-    model = WindGatedSTGNN(**checkpoint["model_config"])
+    model = WindGatedSTGNN.from_config(checkpoint["model_config"])
     model.load_state_dict(checkpoint["model_state_dict"])
     device = torch.device("cuda")
     model.to(device)

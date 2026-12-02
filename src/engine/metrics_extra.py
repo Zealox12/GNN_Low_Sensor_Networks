@@ -6,6 +6,180 @@ from typing import Any
 import numpy as np
 
 
+def invert_target(
+    z_pred: np.ndarray,
+    mean: float,
+    std: float,
+    target_transform: str,
+) -> np.ndarray:
+    u = np.asarray(z_pred) * std + mean
+    if target_transform == "log1p_zscore":
+        return np.expm1(u)
+    if target_transform == "zscore":
+        return u
+    raise ValueError(f"Unknown target_transform: {target_transform}")
+
+
+def apply_eval_masks(
+    m_target: np.ndarray,
+    eval_node_mask: np.ndarray | None,
+) -> np.ndarray:
+    mask = np.asarray(m_target).astype(bool)
+    if eval_node_mask is not None:
+        node_mask = np.asarray(eval_node_mask, dtype=bool)
+        if mask.ndim != 3 or node_mask.shape != (mask.shape[2],):
+            raise ValueError("eval_node_mask must match the target station dimension")
+        mask = mask & node_mask[None, None, :]
+    return mask
+
+
+def get_horizon_indices(T_out: int, step_hours: int) -> dict[str, int]:
+    if step_hours < 1:
+        raise ValueError("step_hours must be positive")
+    return {
+        f"{h}h": (h // step_hours) - 1
+        for h in (1, 3, 6, 12, 24)
+        if h % step_hours == 0 and (h // step_hours) - 1 < T_out
+    }
+
+
+def masked_validation_metrics(
+    target: np.ndarray,
+    prediction: np.ndarray,
+    valid: np.ndarray,
+    step_hours: int = 1,
+) -> dict[str, Any]:
+    target_values = np.asarray(target, dtype=np.float64)
+    prediction_values = np.asarray(prediction, dtype=np.float64)
+    valid_values = apply_eval_masks(valid, None)
+    if target_values.shape != prediction_values.shape or (
+        target_values.shape != valid_values.shape
+    ):
+        raise ValueError(
+            "target, prediction, and valid mask must have the same shape; "
+            f"got target={target_values.shape}, "
+            f"prediction={prediction_values.shape}, mask={valid_values.shape}"
+        )
+    if target_values.ndim != 3:
+        raise ValueError("validation metrics require matching (B,T,N) arrays")
+    selected = valid_values & np.isfinite(target_values)
+    if np.any(selected & ~np.isfinite(prediction_values)):
+        raise ValueError("non-finite prediction found for a valid target")
+    y = target_values[selected]
+    pred = prediction_values[selected]
+    errors = pred - y
+    count = int(y.size)
+    mae = float(np.abs(errors).mean()) if count else float("nan")
+    rmse = float(np.sqrt(np.square(errors).mean())) if count else float("nan")
+    mean_y = float(y.mean()) if count else float("nan")
+    overall_r2 = (
+        float(1.0 - np.square(errors).sum() / np.square(y - mean_y).sum())
+        if count and np.square(y - mean_y).sum() > 0
+        else float("nan")
+    )
+    ioa_denominator = (
+        np.square(np.abs(pred - mean_y) + np.abs(y - mean_y)).sum()
+        if count
+        else 0.0
+    )
+    ioa = (
+        float(1.0 - np.square(errors).sum() / ioa_denominator)
+        if ioa_denominator > 0
+        else float("nan")
+    )
+    smape = (
+        float(
+            np.mean(
+                2.0
+                * np.abs(errors)
+                / (np.abs(y) + np.abs(pred) + np.finfo(np.float64).eps)
+            )
+            * 100.0
+        )
+        if count
+        else float("nan")
+    )
+
+    def selected_mae(
+        prediction_subset: np.ndarray,
+        target_subset: np.ndarray,
+        selection: np.ndarray,
+    ) -> float:
+        values = np.abs(
+            prediction_subset[selection] - target_subset[selection]
+        )
+        return float(values.mean()) if values.size else float("nan")
+
+    gt35 = selected & (target_values > 35.0)
+    p90 = float(np.percentile(y, 90)) if count else float("nan")
+    gtp90 = selected & (target_values > p90) if count else np.zeros_like(selected)
+
+    spatial_r2: list[float] = []
+    for batch_index in range(target_values.shape[0]):
+        for horizon_index in range(target_values.shape[1]):
+            group_mask = selected[batch_index, horizon_index]
+            group_y = target_values[batch_index, horizon_index, group_mask]
+            group_pred = prediction_values[batch_index, horizon_index, group_mask]
+            if group_y.size < 2:
+                continue
+            denominator = np.square(group_y - group_y.mean()).sum()
+            if denominator > 0:
+                spatial_r2.append(
+                    float(
+                        1.0
+                        - np.square(group_pred - group_y).sum() / denominator
+                    )
+                )
+
+    temporal_r2: list[float] = []
+    for horizon_index in range(target_values.shape[1]):
+        for station_index in range(target_values.shape[2]):
+            group_mask = selected[:, horizon_index, station_index]
+            group_y = target_values[group_mask, horizon_index, station_index]
+            group_pred = prediction_values[
+                group_mask, horizon_index, station_index
+            ]
+            if group_y.size < 2:
+                continue
+            denominator = np.square(group_y - group_y.mean()).sum()
+            if denominator > 0:
+                temporal_r2.append(
+                    float(
+                        1.0
+                        - np.square(group_pred - group_y).sum() / denominator
+                    )
+                )
+
+    per_horizon_mae = {
+        horizon: selected_mae(
+            prediction_values[:, index, :],
+            target_values[:, index, :],
+            selected[:, index, :],
+        )
+        for horizon, index in get_horizon_indices(
+            target_values.shape[1], step_hours
+        ).items()
+    }
+    return {
+        "masked_mae": mae,
+        "masked_rmse": rmse,
+        "nmae": float(mae / mean_y) if count and mean_y != 0 else float("nan"),
+        "smape": smape,
+        "ioa": ioa,
+        "overall_r2": overall_r2,
+        "spatial_median_r2": (
+            float(np.median(spatial_r2)) if spatial_r2 else float("nan")
+        ),
+        "temporal_median_r2": (
+            float(np.median(temporal_r2)) if temporal_r2 else float("nan")
+        ),
+        "mae_gt35": selected_mae(prediction_values, target_values, gt35),
+        "mae_gtp90": selected_mae(prediction_values, target_values, gtp90),
+        "per_horizon_mae": per_horizon_mae,
+        "valid_cells": count,
+    }
+
+
 def metric_values(
     target: np.ndarray, prediction: np.ndarray, valid: np.ndarray
 ) -> dict[str, float | int]:

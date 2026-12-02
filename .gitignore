@@ -15,3 +15,7 @@ predictions.png
 docs/*.docx
 *.pt
 *.pth
+
+data_e/
+results_old/
+*.npy

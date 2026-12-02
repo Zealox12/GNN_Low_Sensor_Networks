@@ -154,9 +154,13 @@ def _bearing_degrees(source: np.ndarray, target: np.ndarray) -> float:
 
 
 def reconstruct_wind_graphs(
-    station_coordinates: np.ndarray, wind_direction_from: np.ndarray
+    station_coordinates: np.ndarray,
+    wind_direction_from: np.ndarray,
+    half_angle_deg: float = 45.0,
 ) -> np.ndarray:
     """Build A[source,target] from per-source meteorological wind direction."""
+    if not np.isfinite(half_angle_deg) or not 0.0 <= half_angle_deg <= 180.0:
+        raise ValueError("half_angle_deg must be finite and between 0 and 180")
     node_count = station_coordinates.shape[0]
     if wind_direction_from.ndim != 2 or wind_direction_from.shape[1] != node_count:
         raise ValueError("wind direction must have shape (time,nodes)")
@@ -171,7 +175,9 @@ def reconstruct_wind_graphs(
     for time_index, directions in enumerate(wind_direction_from):
         wind_toward = (directions + 180.0) % 360.0
         angular_difference = (bearings - wind_toward[:, None] + 180.0) % 360.0 - 180.0
-        graphs[time_index] = (np.abs(angular_difference) <= 45.0).astype(np.int8)
+        graphs[time_index] = (
+            np.abs(angular_difference) <= half_angle_deg
+        ).astype(np.int8)
         np.fill_diagonal(graphs[time_index], 1)
     return graphs
 

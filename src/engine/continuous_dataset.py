@@ -38,8 +38,9 @@ def _station_coordinates(
 def wind_uv_to_graphs(
     wind_uv: np.ndarray,
     station_coordinates: np.ndarray,
+    half_angle_deg: float = 45.0,
 ) -> np.ndarray:
-    """Rebuild the prepared ±45° wind-toward graphs from raw east/north UV."""
+    """Rebuild wind-toward graphs from raw east/north UV."""
     vectors = np.asarray(wind_uv, dtype=np.float64)
     if (
         vectors.ndim != 3
@@ -58,7 +59,41 @@ def wind_uv_to_graphs(
     ) % 360.0
     direction_from = (direction_toward + 180.0) % 360.0
     direction_from[speed == 0] = np.nan
-    return reconstruct_wind_graphs(station_coordinates, direction_from)
+    return reconstruct_wind_graphs(
+        station_coordinates,
+        direction_from,
+        half_angle_deg=half_angle_deg,
+    )
+
+
+def wind_features_to_graphs(
+    x_features: np.ndarray,
+    station_coordinates: np.ndarray,
+    half_angle_deg: float = 45.0,
+) -> np.ndarray:
+    """Rebuild graphs from the stored sine/cosine wind-direction channels."""
+    features = np.asarray(x_features)
+    if (
+        features.ndim != 3
+        or features.shape[1] != station_coordinates.shape[0]
+        or features.shape[2] < 6
+    ):
+        raise ValueError(
+            "X_features must have shape (time,nodes,channels>=6) matching "
+            f"{station_coordinates.shape[0]} station coordinates; got {features.shape}"
+        )
+    direction_sin = features[..., 4].astype(np.float64, copy=False)
+    direction_cos = features[..., 5].astype(np.float64, copy=False)
+    direction_from = (
+        np.rad2deg(np.arctan2(direction_sin, direction_cos)) % 360.0
+    )
+    unavailable = (direction_sin == 0.0) & (direction_cos == 0.0)
+    direction_from[unavailable] = np.nan
+    return reconstruct_wind_graphs(
+        station_coordinates,
+        direction_from,
+        half_angle_deg=half_angle_deg,
+    )
 
 
 def compare_d_f_graphs(
@@ -99,6 +134,7 @@ class ContinuousWindowDataset(Dataset):
         *,
         channel_count: int,
         station_count: int = STATION_COUNT,
+        wind_cone_half_angle: float | None = None,
     ) -> None:
         normalized_split = "validation" if split == "val" else split
         if normalized_split not in {"train", "validation"}:
@@ -120,6 +156,18 @@ class ContinuousWindowDataset(Dataset):
                 f"{variant} requires {expected_channel_count} channels, "
                 f"got {channel_count}"
             )
+        if wind_cone_half_angle is not None:
+            if variant not in {"D", "F"}:
+                raise ValueError(
+                    "wind_cone_half_angle is supported only for variants D and F"
+                )
+            if (
+                not np.isfinite(wind_cone_half_angle)
+                or not 0.0 <= wind_cone_half_angle <= 180.0
+            ):
+                raise ValueError(
+                    "wind_cone_half_angle must be finite and between 0 and 180"
+                )
 
         self.data_dir = Path(data_dir)
         self.variant = variant
@@ -154,7 +202,13 @@ class ContinuousWindowDataset(Dataset):
         if not np.array_equal(np.isfinite(self.target_raw), self.mask.astype(bool)):
             raise ValueError("PM25_raw finite entries do not match M_mask")
 
-        if variant != "F":
+        if variant == "D" and wind_cone_half_angle is not None:
+            self.wind_graphs = wind_features_to_graphs(
+                self.x_features,
+                _station_coordinates(self.data_dir, station_count),
+                half_angle_deg=wind_cone_half_angle,
+            )
+        elif variant != "F":
             self.wind_graphs = np.load(
                 split_dir / "Wind_Graphs.npy"
             )
@@ -172,10 +226,15 @@ class ContinuousWindowDataset(Dataset):
             wind_uv = np.load(split_dir / "Wind_UV.npy")
             if wind_uv.shape != (time_count, station_count, 2):
                 raise ValueError(f"Wind_UV has unexpected shape {wind_uv.shape}")
-            self.wind_graphs = wind_uv_to_graphs(
-                wind_uv,
-                _station_coordinates(self.data_dir, station_count),
-            )
+            coordinates = _station_coordinates(self.data_dir, station_count)
+            if wind_cone_half_angle is None:
+                self.wind_graphs = wind_uv_to_graphs(wind_uv, coordinates)
+            else:
+                self.wind_graphs = wind_uv_to_graphs(
+                    wind_uv,
+                    coordinates,
+                    half_angle_deg=wind_cone_half_angle,
+                )
 
         final_start = time_count - HISTORY_HOURS - HORIZON_HOURS
         self.starts = np.arange(

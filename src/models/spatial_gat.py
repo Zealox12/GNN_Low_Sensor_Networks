@@ -3,7 +3,28 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch_geometric.nn import GATConv
 
-from src.engine.graph_builder import batched_adjacency_to_edge_index
+from src.engine.graph_builder import (
+    batched_adjacency_to_edge_index,
+    batched_weighted_adjacency_to_edge_index,
+)
+
+
+class EdgeWeightedGATConv(GATConv):
+    def edge_update(
+        self,
+        alpha_j: torch.Tensor,
+        alpha_i: torch.Tensor | None,
+        edge_attr: torch.Tensor | None,
+        index: torch.Tensor,
+        ptr: torch.Tensor | None,
+        size_i: int | None,
+    ) -> torch.Tensor:
+        if edge_attr is None:
+            raise ValueError("weighted attention requires a scalar weight for each edge")
+        attention = super().edge_update(
+            alpha_j, alpha_i, None, index, ptr, size_i
+        )
+        return attention * edge_attr.reshape(-1, 1).to(attention.dtype)
 
 
 class SpatialGAT(nn.Module):
@@ -16,26 +37,32 @@ class SpatialGAT(nn.Module):
         out_channels: int = 16,
         heads: int = 2,
         dropout: float = 0.1,
+        use_edge_weights: bool = False,
     ) -> None:
         super().__init__()
         if min(in_features, hidden_channels, out_channels, heads) < 1:
             raise ValueError("feature dimensions and attention heads must be positive")
         self.dropout = dropout
-        self.intermediate = GATConv(
+        self.use_edge_weights = use_edge_weights
+        gat_conv = EdgeWeightedGATConv if use_edge_weights else GATConv
+        edge_options = {"fill_value": 1.0} if use_edge_weights else {}
+        self.intermediate = gat_conv(
             in_features,
             hidden_channels,
             heads=heads,
             concat=True,
             add_self_loops=True,
             dropout=dropout,
+            **edge_options,
         )
-        self.final = GATConv(
+        self.final = gat_conv(
             hidden_channels * heads,
             out_channels,
             heads=heads,
             concat=False,
             add_self_loops=True,
             dropout=dropout,
+            **edge_options,
         )
         self.out_channels = out_channels
 
@@ -54,14 +81,31 @@ class SpatialGAT(nn.Module):
 
         # Each flattened node row belongs to exactly one (batch, time) graph.
         flat_x = x.reshape(batch_size * time_steps * num_nodes, -1)
-        edge_index = batched_adjacency_to_edge_index(adjacency)
-        hidden = F.elu(self.intermediate(flat_x, edge_index))
+        edge_attr = None
+        if self.use_edge_weights:
+            edge_index, edge_attr = batched_weighted_adjacency_to_edge_index(adjacency)
+            hidden = F.elu(
+                self.intermediate(flat_x, edge_index, edge_attr=edge_attr)
+            )
+        else:
+            edge_index = batched_adjacency_to_edge_index(adjacency)
+            hidden = F.elu(self.intermediate(flat_x, edge_index))
         hidden = F.dropout(hidden, p=self.dropout, training=self.training)
 
         if return_attention_weights:
-            spatial, (attended_edges, alpha) = self.final(
-                hidden, edge_index, return_attention_weights=True
-            )
+            if self.use_edge_weights:
+                spatial, (attended_edges, alpha) = self.final(
+                    hidden,
+                    edge_index,
+                    edge_attr=edge_attr,
+                    return_attention_weights=True,
+                )
+            else:
+                spatial, (attended_edges, alpha) = self.final(
+                    hidden, edge_index, return_attention_weights=True
+                )
+        elif self.use_edge_weights:
+            spatial = self.final(hidden, edge_index, edge_attr=edge_attr)
         else:
             spatial = self.final(hidden, edge_index)
         spatial = spatial.reshape(batch_size, time_steps, num_nodes, self.out_channels)

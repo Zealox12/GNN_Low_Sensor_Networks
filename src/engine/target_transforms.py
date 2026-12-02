@@ -14,6 +14,23 @@ VARIANT_NAMES = {
     "KDD_Sparse": "E_sparse",
 }
 
+VARIANT_TARGET_TRANSFORMS = {
+    "A": "zscore",
+    "B": "log1p_zscore",
+    "C": "log1p_zscore",
+    "D": "log1p_zscore",
+    "F": "log1p_zscore",
+    "E_dense": "log1p_zscore",
+    "E_sparse": "log1p_zscore",
+}
+
+
+def target_transform_name(variant: str) -> str:
+    try:
+        return VARIANT_TARGET_TRANSFORMS[variant]
+    except KeyError as error:
+        raise ValueError(f"Unknown data variant: {variant!r}") from error
+
 
 def inverse_transform(
     values: np.ndarray,

@@ -3,7 +3,7 @@ import torch.nn as nn
 
 
 class TemporalSeq2Seq(nn.Module):
-    """Encode each station's history and decode 24 steps with additive attention."""
+    """Encode each station's history and decode T_in input steps with additive attention."""
 
     def __init__(
         self,
@@ -49,7 +49,7 @@ class TemporalSeq2Seq(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         assert spatial_features.ndim == 4, spatial_features.shape
         batch_size, input_steps, num_nodes, input_channels = spatial_features.shape
-        assert input_steps == 24, f"expected 24 input hours, got {input_steps}"
+        assert input_steps >= 1, f"expected at least one input step, got {input_steps}"
         assert last_pm25.shape == (batch_size, num_nodes), last_pm25.shape
         assert 0.0 <= teacher_forcing_ratio <= 1.0, teacher_forcing_ratio
         if teacher_targets is not None:

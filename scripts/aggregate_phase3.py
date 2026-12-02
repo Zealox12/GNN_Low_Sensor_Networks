@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from collections.abc import Iterator
@@ -14,6 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from config import RESULTS_DIR
 from src.engine.metrics_extra import (
     metric_values,
     seed_mean_std,
@@ -283,10 +285,33 @@ def aggregate_records() -> list[dict[str, Any]]:
     return records
 
 
+def available_e_aggregate_variants(results_root: Path) -> list[str]:
+    variants = ["E_dense", "E_sparse"]
+    for base_variant in ("E_dense", "E_sparse"):
+        no_graph_variant = f"{base_variant}_nograph"
+        if any(
+            (
+                results_root
+                / no_graph_variant
+                / f"seed_{seed}"
+                / "validation_predictions.csv"
+            ).is_file()
+            for seed in SEEDS
+        ):
+            variants.append(no_graph_variant)
+    return variants
+
+
 def aggregate_e_records() -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     root = PROJECT_ROOT / "results" / "phase3_e"
-    for variant in ("E_dense", "E_sparse"):
+    for variant in available_e_aggregate_variants(root):
+        source_variant = (
+            variant[: -len("_nograph")]
+            if variant.endswith("_nograph")
+            else variant
+        )
+        expected_ablation = "no_graph" if variant.endswith("_nograph") else "none"
         for seed in SEEDS:
             path = root / variant / f"seed_{seed}" / "validation_predictions.csv"
             if not path.is_file():
@@ -294,11 +319,17 @@ def aggregate_e_records() -> list[dict[str, Any]]:
                     f"Missing validation predictions for {variant} seed {seed}: {path}"
                 )
             frame = _read_predictions(path)
-            if "variant" not in frame or set(frame["variant"].astype(str)) != {
-                variant
-            }:
+            if "variant" not in frame or set(
+                frame["variant"].astype(str)
+            ) != {source_variant}:
                 raise ValueError(
-                    f"{path} does not contain only variant {variant}"
+                    f"{path} does not contain only variant {source_variant}"
+                )
+            if "ablation" not in frame or set(
+                frame["ablation"].astype(str)
+            ) != {expected_ablation}:
+                raise ValueError(
+                    f"{path} does not contain ablation {expected_ablation}"
                 )
             metrics = calculate_metrics(frame)
             records.append({"variant": variant, "seed": seed, **metrics})
@@ -475,6 +506,64 @@ def write_common_mask_aggregation(
     markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def aggregate_three_seed_metrics(run_parent: Path) -> Path | None:
+    seed_dirs = [run_parent / f"seed_{seed}" for seed in SEEDS]
+    if not all(seed_dir.is_dir() for seed_dir in seed_dirs):
+        return None
+    metrics_paths = [seed_dir / "metrics.json" for seed_dir in seed_dirs]
+    if not all(metrics_path.is_file() for metrics_path in metrics_paths):
+        return None
+
+    seed_metrics = [
+        json.loads(metrics_path.read_text(encoding="utf-8"))
+        for metrics_path in metrics_paths
+    ]
+    if any(not isinstance(metrics, dict) for metrics in seed_metrics):
+        raise ValueError(f"Expected metric objects in {run_parent}")
+    expected_keys = set(seed_metrics[0])
+    if any(set(metrics) != expected_keys for metrics in seed_metrics[1:]):
+        raise ValueError(f"Seed metrics have different keys in {run_parent}")
+
+    def summarize(values: list[Any]) -> Any:
+        first_value = values[0]
+        if isinstance(first_value, dict):
+            expected_nested_keys = set(first_value)
+            if any(
+                not isinstance(value, dict)
+                or set(value) != expected_nested_keys
+                for value in values[1:]
+            ):
+                raise ValueError("Nested seed metrics have different keys")
+            return {
+                key: summarize([value[key] for value in values])
+                for key in first_value
+            }
+        if isinstance(first_value, bool) or not isinstance(first_value, (int, float)):
+            raise ValueError(f"Expected numeric validation metric, got {first_value!r}")
+        numeric_values = np.asarray(values, dtype=np.float64)
+        mean = float(np.mean(numeric_values))
+        standard_deviation = float(np.std(numeric_values, ddof=1))
+        return {
+            "mean": mean,
+            "std": standard_deviation,
+            "mean ± sd": f"{mean:.2f} ± {standard_deviation:.2f}",
+        }
+
+    summary = {
+        "seeds": list(SEEDS),
+        **{
+            key: summarize([metrics[key] for metrics in seed_metrics])
+            for key in sorted(expected_keys)
+        },
+    }
+    summary_path = run_parent / "summary_3seeds.json"
+    summary_path.write_text(
+        json.dumps(summary, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return summary_path
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Aggregate validation metrics across Phase 2 and Phase 3 seeds."
@@ -502,7 +591,7 @@ def main() -> None:
     if args.dataset == "e":
         records = aggregate_e_records()
         rows = aggregate_metrics(records)
-        output_dir = PROJECT_ROOT / "results" / "phase3_e"
+        output_dir = RESULTS_DIR / "phase3_e"
         write_aggregation(
             output_dir,
             rows,
@@ -516,7 +605,7 @@ def main() -> None:
     if args.common_mask:
         records = aggregate_common_mask_records()
         rows = aggregate_common_mask_metrics(records)
-        output_dir = PROJECT_ROOT / "results" / "phase3"
+        output_dir = RESULTS_DIR / "phase3"
         write_common_mask_aggregation(output_dir, rows)
         print(
             f"wrote {output_dir / 'seed_aggregates_common_mask.csv'}"
@@ -531,7 +620,7 @@ def main() -> None:
             print(message)
         return
     rows = aggregate_metrics(records)
-    output_dir = PROJECT_ROOT / "results" / "phase3"
+    output_dir = RESULTS_DIR / "phase3"
     write_aggregation(output_dir, rows)
     print(f"wrote {output_dir / 'seed_aggregates.csv'}")
     print(f"wrote {output_dir / 'seed_aggregates.md'}")

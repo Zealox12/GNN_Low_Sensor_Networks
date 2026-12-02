@@ -20,6 +20,7 @@ from config import (
     GAT_OUT,
     GRU_HIDDEN,
     LSTM_HIDDEN,
+    RESULTS_DIR,
     VARIANT_CHANNELS,
     VARIANT_DATA_DIRS,
     VARIANT_STATION_COUNTS,
@@ -29,14 +30,32 @@ from src.engine.continuous_dataset import (
     ModelInputView,
     _station_coordinates,
     compare_d_f_graphs,
+    wind_uv_to_graphs,
 )
 from src.engine.metrics_extra import (
+    apply_eval_masks,
+    invert_target,
+    masked_validation_metrics,
     metric_values,
     spatial_r2_rows,
     spatial_r2_summary,
 )
-from src.engine.target_transforms import inverse_transform, load_target_transform
-from src.engine.training import fit, seed_everything
+from src.engine.graph_builder import static_distance_adjacency
+from src.engine.plotting import (
+    plot_validation_horizon_mae,
+    plot_validation_station_metrics,
+    plot_validation_time_series,
+)
+from src.engine.target_transforms import (
+    load_target_transform,
+    target_transform_name,
+)
+from src.engine.training import (
+    fit,
+    observed_source_mask,
+    persistence_anchor_from_history,
+    seed_everything,
+)
 from src.models.wind_gated_stgnn import WindGatedSTGNN
 
 
@@ -78,37 +97,55 @@ METRIC_COLUMNS = (
     "count",
 )
 WEATHER_LABEL = "oracle future weather (ERA5 actuals)"
+WEATHER_LSTM_LABEL = "predicted future weather (weather LSTM)"
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _git_state() -> tuple[str, bool]:
-    commit_hash = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=PROJECT_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    status = subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=PROJECT_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return commit_hash, bool(status.strip())
+def _git_state() -> tuple[str, bool | None]:
+    try:
+        commit_hash = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=PROJECT_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        commit_hash = "unknown"
+    try:
+        status = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=PROJECT_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        dirty: bool | None = bool(status.strip())
+    except (OSError, subprocess.SubprocessError):
+        dirty = None
+    return commit_hash or "unknown", dirty
 
 
 def _phase3_seed_output_dir(
     variant: str,
     seed: int,
     project_root: Path = PROJECT_ROOT,
+    ablation: str = "none",
 ) -> Path:
     result_dir = "phase3_e" if variant.startswith("E_") else "phase3"
-    return project_root / "results" / result_dir / variant / f"seed_{seed}"
+    output_variant = (
+        f"{variant}_nograph" if ablation == "no_graph" else variant
+    )
+    return (
+        project_root
+        / RESULTS_DIR.name
+        / result_dir
+        / output_variant
+        / f"seed_{seed}"
+    )
 
 
 def _station_ids(data_dir: Path, station_count: int = 5) -> list[str]:
@@ -165,6 +202,118 @@ def audit_d_f_graph_equivalence() -> dict[str, Any]:
         "mismatches": mismatches,
         "zero_speed_mismatches": zero_speed_mismatches,
         "nonzero_speed_mismatches": mismatches - zero_speed_mismatches,
+    }
+
+
+def _audit_graph_arrays(
+    graphs: np.ndarray, wind_uv: np.ndarray, rebuilt_graphs: np.ndarray
+) -> dict[str, int | float]:
+    actual = np.asarray(graphs)
+    vectors = np.asarray(wind_uv, dtype=np.float64)
+    rebuilt = np.asarray(rebuilt_graphs)
+    if actual.ndim != 3 or actual.shape[-1] != actual.shape[-2]:
+        raise ValueError(f"Wind_Graphs has unexpected shape {actual.shape}")
+    expected_uv_shape = (actual.shape[0], actual.shape[1], 2)
+    if vectors.shape != expected_uv_shape:
+        raise ValueError(
+            f"Wind_UV expected {expected_uv_shape}, got {vectors.shape}"
+        )
+    if rebuilt.shape != actual.shape:
+        raise ValueError(
+            f"Rebuilt graph shape {rebuilt.shape} differs from {actual.shape}"
+        )
+    mismatch = actual != rebuilt
+    speed = np.hypot(vectors[..., 0], vectors[..., 1])
+    zero_speed_mismatches = int(
+        np.count_nonzero(mismatch & (speed == 0)[..., None])
+    )
+    mismatches = int(mismatch.sum())
+    off_diagonal = actual.copy()
+    diagonal_indices = np.arange(actual.shape[-1])
+    off_diagonal[:, diagonal_indices, diagonal_indices] = 0
+    incoming_edges = actual.astype(np.int64).sum(axis=1)
+    no_off_diagonal_edges = off_diagonal.sum(axis=(1, 2)) == 0
+    hours = int(actual.shape[0])
+    return {
+        "entries": int(actual.size),
+        "identical_entries": int(actual.size - mismatches),
+        "identical_fraction": (
+            float(1.0 - mismatches / actual.size) if actual.size else 1.0
+        ),
+        "mismatches": mismatches,
+        "zero_speed_mismatches": zero_speed_mismatches,
+        "nonzero_speed_mismatches": mismatches - zero_speed_mismatches,
+        "mean_incoming_edges_per_station_hour": (
+            float(incoming_edges.mean()) if incoming_edges.size else 0.0
+        ),
+        "hours_with_no_off_diagonal_edges": int(no_off_diagonal_edges.sum()),
+        "hours": hours,
+        "fraction_hours_with_no_off_diagonal_edges": (
+            float(no_off_diagonal_edges.mean()) if hours else 0.0
+        ),
+    }
+
+
+def audit_e_graphs(
+    variant: str, data_dir: Path | None = None
+) -> dict[str, Any]:
+    if variant not in {"E_dense", "E_sparse"}:
+        raise ValueError(f"E graph audit does not support {variant!r}")
+    data_dir = data_dir or VARIANT_DATA_DIRS[variant]
+    station_count = VARIANT_STATION_COUNTS[variant]
+    coordinates = _station_coordinates(data_dir, station_count)
+    split_results: dict[str, dict[str, int | float]] = {}
+    for split in ("train", "validation"):
+        split_dir = data_dir / split
+        graphs = np.load(split_dir / "Wind_Graphs.npy", mmap_mode="r")
+        wind_uv = np.load(split_dir / "Wind_UV.npy", mmap_mode="r")
+        rebuilt = wind_uv_to_graphs(wind_uv, coordinates)
+        split_results[split] = _audit_graph_arrays(graphs, wind_uv, rebuilt)
+
+    entries = sum(int(result["entries"]) for result in split_results.values())
+    identical_entries = sum(
+        int(result["identical_entries"]) for result in split_results.values()
+    )
+    mismatches = sum(
+        int(result["mismatches"]) for result in split_results.values()
+    )
+    zero_speed_mismatches = sum(
+        int(result["zero_speed_mismatches"])
+        for result in split_results.values()
+    )
+    hours = sum(int(result["hours"]) for result in split_results.values())
+    no_edge_hours = sum(
+        int(result["hours_with_no_off_diagonal_edges"])
+        for result in split_results.values()
+    )
+    station_hours = sum(
+        int(result["hours"]) * station_count
+        for result in split_results.values()
+    )
+    incoming_sum = sum(
+        float(result["mean_incoming_edges_per_station_hour"])
+        * int(result["hours"])
+        * station_count
+        for result in split_results.values()
+    )
+    return {
+        "splits": split_results,
+        "entries": entries,
+        "identical_entries": identical_entries,
+        "identical_fraction": (
+            float(identical_entries / entries) if entries else 1.0
+        ),
+        "mismatches": mismatches,
+        "zero_speed_mismatches": zero_speed_mismatches,
+        "nonzero_speed_mismatches": mismatches - zero_speed_mismatches,
+        "mean_incoming_edges_per_station_hour": (
+            float(incoming_sum / station_hours) if station_hours else 0.0
+        ),
+        "hours_with_no_off_diagonal_edges": no_edge_hours,
+        "hours": hours,
+        "fraction_hours_with_no_off_diagonal_edges": (
+            float(no_edge_hours / hours) if hours else 0.0
+        ),
     }
 
 
@@ -258,6 +407,8 @@ def _phase3_metric_rows(
     last_observed_prediction: np.ndarray,
     last_observed_valid: np.ndarray,
     variant: str,
+    ablation: str = "none",
+    weather_mode: str = WEATHER_LABEL,
 ) -> list[dict[str, Any]]:
     if target.ndim != 3:
         raise ValueError("Phase 3 metrics require (samples, horizon, stations) arrays")
@@ -360,8 +511,8 @@ def _phase3_metric_rows(
                 rows.append(
                     {
                         "variant": variant,
-                        "ablation": "none",
-                        "weather_mode": WEATHER_LABEL,
+                        "ablation": ablation,
+                        "weather_mode": weather_mode,
                         "split": "validation",
                         "source": source,
                         "subset": subset,
@@ -393,6 +544,8 @@ def _write_phase3_outputs(
     last_observed_valid: np.ndarray,
     variant: str,
     seed: int,
+    ablation: str = "none",
+    weather_mode: str = WEATHER_LABEL,
 ) -> tuple[Path, Path, Path]:
     if not history:
         raise ValueError("Cannot write loss curves for empty training history")
@@ -439,6 +592,8 @@ def _write_phase3_outputs(
         last_observed_prediction,
         last_observed_valid,
         variant,
+        ablation,
+        weather_mode,
     )
     with metrics_path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=METRIC_COLUMNS)
@@ -459,6 +614,8 @@ def _write_validation_predictions(
     last_observed_prediction: np.ndarray,
     last_observed_valid: np.ndarray,
     variant: str,
+    ablation: str = "none",
+    weather_mode: str = WEATHER_LABEL,
 ) -> None:
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
@@ -494,8 +651,8 @@ def _write_validation_predictions(
                     writer.writerow(
                         [
                             variant,
-                            "none",
-                            "oracle future weather (ERA5 actuals)",
+                            ablation,
+                            weather_mode,
                             "validation",
                             timestamp,
                             station_id,
@@ -545,16 +702,76 @@ def _write_validation_predictions(
 
 def run_phase3(args: Any) -> None:
     variant = args.variant
+    graph_mode = getattr(args, "graph_mode", "dynamic")
+    meteo_mode = getattr(
+        args,
+        "meteo_mode",
+        "weather_lstm" if getattr(args, "use_weather_lstm", False) else "era5_oracle",
+    )
+    mask_offline_sources = getattr(args, "mask_offline_sources", False)
+    split_clocks = getattr(args, "split_clocks", False)
+    num_clock_channels = getattr(args, "num_clock_channels", 4)
+    residual_head = getattr(args, "residual_head", False)
+    wind_cone = getattr(args, "wind_cone", 45)
+    if graph_mode not in {"dynamic", "static", "none"}:
+        raise ValueError(f"unsupported graph mode {graph_mode!r}")
+    if wind_cone not in {45, 90, 135}:
+        raise ValueError(f"unsupported wind cone half-angle {wind_cone!r}")
+    if wind_cone != 45 and graph_mode != "dynamic":
+        raise ValueError("--wind-cone values other than 45 require --graph-mode dynamic")
+    if wind_cone != 45 and variant not in {"D", "F"}:
+        raise ValueError("--wind-cone values other than 45 are supported only for D and F")
+    if variant in {"A", "B", "C"}:
+        from scripts.run_phase2 import run as run_phase2
+
+        run_phase2(args)
+        return
+    from scripts.run_phase2 import (
+        assert_batch0_model_contract,
+        experiment_run_tag,
+    )
+
     if variant not in {"D", "F", "E_dense", "E_sparse"}:
         raise ValueError(
             f"Phase 3 runner does not support {variant!r}"
         )
-    if args.mode not in {"smoke", "main"}:
+    if graph_mode == "static" and variant not in {"D", "F"}:
+        raise ValueError(
+            f"static graph mode is supported only for variants A, B, C, D, and F, "
+            f"not {variant!r}"
+        )
+    run_tag = experiment_run_tag(
+        graph_mode,
+        mask_offline_sources,
+        split_clocks,
+        residual_head,
+        wind_cone=wind_cone,
+    )
+    ablation = args.ablation
+    is_e_variant = variant in {"E_dense", "E_sparse"}
+    if ablation != "none" and not (
+        is_e_variant and ablation == "no_graph"
+    ):
+        if not is_e_variant:
+            raise ValueError(
+                "Phase 3 supports the fixed oracle-weather model only"
+            )
+        raise ValueError("Only E variants support the no_graph ablation")
+    if ablation == "no_graph":
+        if args.mode not in {"smoke", "ablation"}:
+            raise ValueError(
+                "The no_graph ablation requires --mode smoke or --mode ablation"
+            )
+    elif args.mode not in {"smoke", "main"}:
         raise ValueError("Phase 3 supports only --mode smoke or --mode main")
     if args.seed not in {42, 43, 44}:
         raise ValueError("Phase 3 seeds are fixed to 42, 43, and 44")
-    if args.ablation != "none" or getattr(args, "use_weather_lstm", False):
-        raise ValueError("Phase 3 supports the fixed oracle-weather model only")
+    use_weather_lstm = meteo_mode == "weather_lstm"
+    if use_weather_lstm and variant not in {"D", "F"}:
+        raise ValueError(
+            "Phase 3 weather_lstm mode is supported only for variants D and F"
+        )
+    weather_label = WEATHER_LSTM_LABEL if use_weather_lstm else WEATHER_LABEL
     if args.batch_size != BATCH_SIZE or args.learning_rate != LEARNING_RATE:
         raise ValueError("Phase 3 batch size and learning rate are fixed")
     if args.patience != PATIENCE:
@@ -566,15 +783,70 @@ def run_phase3(args: Any) -> None:
             f"Phase 3 {args.mode} mode requires exactly {expected_epochs} epochs"
         )
 
-    start_utc = _utc_now()
     if args.device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA was requested but is unavailable; no CPU fallback will be used.")
     data_dir = args.data_dir or VARIANT_DATA_DIRS[variant]
-    transform_variant, mean, std = load_target_transform(data_dir)
+    scaler_stats_path = Path(data_dir) / "scaler_stats.json"
+    scaler_stats = (
+        json.loads(scaler_stats_path.read_text(encoding="utf-8"))
+        if scaler_stats_path.is_file()
+        else {}
+    )
+    if not isinstance(scaler_stats, dict):
+        raise ValueError(f"Expected scaler statistics object in {scaler_stats_path}")
+    scaler_pm25 = scaler_stats.get("pm25", {})
+    if not isinstance(scaler_pm25, dict):
+        raise ValueError(f"Expected PM2.5 scaler object in {scaler_stats_path}")
+    if isinstance(scaler_pm25, dict) and isinstance(
+        scaler_pm25.get("transform"), dict
+    ):
+        scaler_pm25 = scaler_pm25["transform"]
+    metadata_path: Path | None = Path(data_dir) / "metadata.json"
+    if not metadata_path.is_file():
+        fallback_path = Path(data_dir) / "meta" / "handoff_info.json"
+        metadata_path = fallback_path if fallback_path.is_file() else None
+    metadata = (
+        json.loads(metadata_path.read_text(encoding="utf-8"))
+        if metadata_path is not None
+        else {}
+    )
+    if not isinstance(metadata, dict):
+        raise ValueError(f"Expected metadata object in {metadata_path}")
+    if metadata_path is not None:
+        transform_variant, mean, std = load_target_transform(data_dir)
+    else:
+        transform_variant = str(scaler_stats.get("variant", variant))
+        mean_value = scaler_stats.get("mean", scaler_pm25.get("mean"))
+        std_value = scaler_stats.get("std", scaler_pm25.get("std"))
+        if mean_value is None or std_value is None:
+            raise FileNotFoundError(
+                f"Target statistics require metadata or scaler values in {data_dir}"
+            )
+        mean, std = float(mean_value), float(std_value)
     if transform_variant != variant:
         raise ValueError(
             f"requested {variant}, but {data_dir} identifies as {transform_variant}"
         )
+    mean = float(scaler_stats.get("mean", scaler_pm25.get("mean", mean)))
+    std = float(scaler_stats.get("std", scaler_pm25.get("std", std)))
+    if not np.isfinite(mean) or not np.isfinite(std) or std <= 0:
+        raise ValueError(
+            f"Invalid PM2.5 normalization statistics: mean={mean}, std={std}"
+        )
+    target_transform = (
+        scaler_stats.get("target_transform")
+        or scaler_pm25.get("target_transform")
+        or target_transform_name(variant)
+    )
+    step_hours = int(metadata.get("step_hours", 1))
+    if step_hours < 1:
+        raise ValueError(f"step_hours must be positive, got {step_hours}")
+    eval_node_mask_path = Path(data_dir) / "eval_node_mask.npy"
+    eval_node_mask = (
+        np.asarray(np.load(eval_node_mask_path), dtype=bool)
+        if eval_node_mask_path.is_file()
+        else None
+    )
     if variant == "F":
         graph_audit = audit_d_f_graph_equivalence()
         print(
@@ -586,17 +858,38 @@ def run_phase3(args: Any) -> None:
                 "F graph reconstruction has unexplained nonzero-wind mismatches; "
                 "refusing to proceed."
             )
+    elif is_e_variant:
+        graph_audit = audit_e_graphs(variant, Path(data_dir))
+        print(
+            f"{variant}_graph_audit="
+            + json.dumps(graph_audit, sort_keys=True)
+        )
+        if graph_audit["nonzero_speed_mismatches"]:
+            raise RuntimeError(
+                f"{variant} shipped graphs have unexplained mismatches at "
+                "nonzero wind speeds."
+            )
     else:
         graph_audit = None
 
     channel_count = VARIANT_CHANNELS[variant]
     station_count = VARIANT_STATION_COUNTS[variant]
+    static_adj_tensor = None
+    if graph_mode == "static":
+        static_adj_tensor = torch.as_tensor(
+            static_distance_adjacency(
+                _station_coordinates(Path(data_dir), station_count)
+            )
+        )
     train_dataset = ContinuousWindowDataset(
         data_dir,
         variant,
         "train",
         channel_count=channel_count,
         station_count=station_count,
+        wind_cone_half_angle=(
+            None if wind_cone == 45 else float(wind_cone)
+        ),
     )
     validation_dataset = ContinuousWindowDataset(
         data_dir,
@@ -604,7 +897,21 @@ def run_phase3(args: Any) -> None:
         "validation",
         channel_count=channel_count,
         station_count=station_count,
+        wind_cone_half_angle=(
+            None if wind_cone == 45 else float(wind_cone)
+        ),
     )
+    station_train_mean = None
+    if residual_head:
+        train_mask = np.asarray(train_dataset.mask) > 0
+        station_counts = train_mask.sum(axis=0)
+        if np.any(station_counts == 0):
+            raise ValueError("cannot compute train mean for a station with no targets")
+        station_train_mean = torch.as_tensor(
+            np.where(train_mask, train_dataset.x_features[..., 0], 0.0).sum(axis=0)
+            / station_counts,
+            dtype=torch.float32,
+        )
     split_counts = {
         "train": {
             "windows": len(train_dataset),
@@ -628,15 +935,14 @@ def run_phase3(args: Any) -> None:
         )
 
     commit_hash, dirty_worktree = _git_state()
-    seed_dir = _phase3_seed_output_dir(variant, args.seed)
-    if args.mode == "smoke":
-        smoke_name = f"smoke_{args.device}"
-        smoke_tag = getattr(args, "smoke_tag", None)
-        if variant.startswith("E_") and smoke_tag:
-            smoke_name = f"{smoke_name}_{smoke_tag}"
-        output_dir = seed_dir / smoke_name
-    else:
-        output_dir = seed_dir
+    output_dir = (
+        RESULTS_DIR
+        / "phase3"
+        / variant
+        / run_tag
+        / meteo_mode
+        / f"seed_{args.seed}"
+    )
     if (output_dir / "run_log.json").exists() or (output_dir / "config.json").exists():
         raise FileExistsError(f"Refusing to overwrite Phase 3 run: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -652,9 +958,23 @@ def run_phase3(args: Any) -> None:
         "use_graph": True,
         "use_attention": True,
         "use_future_meteo": True,
-        "use_weather_lstm": False,
+        "use_weather_lstm": use_weather_lstm,
         "weather_loss_weight": 1.0,
+        "graph_mode": graph_mode,
+        "mask_offline_sources": mask_offline_sources,
+        "split_clocks": split_clocks,
+        "num_clock_channels": num_clock_channels,
+        "residual_head": residual_head,
+        "num_nodes": station_count,
     }
+    if graph_mode == "static":
+        model_config.update(
+            graph_mode="static",
+            use_edge_weights=True,
+            num_nodes=station_count,
+        )
+    if ablation == "no_graph":
+        model_config["use_graph"] = False
     hyperparameters = {
         "optimizer": "AdamW",
         "learning_rate": LEARNING_RATE,
@@ -678,12 +998,17 @@ def run_phase3(args: Any) -> None:
         "gat_out": GAT_OUT,
         "bilstm_hidden_per_direction": LSTM_HIDDEN,
         "gru_hidden": GRU_HIDDEN,
-        "future_weather": "oracle ERA5",
+        "future_weather": (
+            "weather LSTM predictions" if use_weather_lstm else "oracle ERA5"
+        ),
         "loss": "masked Huber",
     }
     config = {
         "variant": variant,
         "data_dir": str(data_dir),
+        "meteo_mode": meteo_mode,
+        "run_tag": run_tag,
+        "graph_mode": graph_mode,
         "seed": args.seed,
         "channel_count": channel_count,
         "station_count": station_count,
@@ -706,6 +1031,8 @@ def run_phase3(args: Any) -> None:
         "dirty_worktree": dirty_worktree,
         "output_dir": str(output_dir),
     }
+    if is_e_variant:
+        config["ablation"] = ablation
     (output_dir / "config.json").write_text(
         json.dumps(config, indent=2, sort_keys=True, allow_nan=False) + "\n",
         encoding="utf-8",
@@ -729,10 +1056,22 @@ def run_phase3(args: Any) -> None:
         num_workers=0,
         pin_memory=device.type == "cuda",
     )
-    model = WindGatedSTGNN(**model_config)
+    model = WindGatedSTGNN.from_config(model_config)
+    assert_batch0_model_contract(
+        model,
+        next(iter(validation_loader)),
+        device,
+        static_adj=static_adj_tensor,
+        station_train_mean=station_train_mean,
+    )
     print(
         f"run={args.mode} variant={variant} device={device} seed={args.seed} "
-        f"hyperparameters={json.dumps(hyperparameters, sort_keys=True)}"
+        + (
+            f"ablation={ablation} "
+            if ablation != "none"
+            else ""
+        )
+        + f"hyperparameters={json.dumps(hyperparameters, sort_keys=True)}"
     )
     training_started = time.perf_counter()
     history = fit(
@@ -750,13 +1089,17 @@ def run_phase3(args: Any) -> None:
         weight_decay=WEIGHT_DECAY,
         grad_clip=GRAD_CLIP,
         huber_delta=HUBER_DELTA,
+        mask_channel_index=6,
+        mask_is_missing=True,
+        static_adj=static_adj_tensor,
+        station_train_mean=station_train_mean,
     )
     training_seconds = time.perf_counter() - training_started
     if not history:
         raise RuntimeError("Training returned no epoch history")
     best_epoch = min(history, key=lambda row: float(row["val_loss"]))["epoch"]
     checkpoint = torch.load(output_dir / "best.pt", map_location="cpu")
-    selected_model = WindGatedSTGNN(**checkpoint["model_config"])
+    selected_model = WindGatedSTGNN.from_config(checkpoint["model_config"])
     selected_model.load_state_dict(checkpoint["model_state_dict"])
     selected_model.to(device).eval()
 
@@ -777,10 +1120,31 @@ def run_phase3(args: Any) -> None:
     )
     with torch.no_grad():
         for batch in val_loader:
+            x_device = batch["X_history"].to(device)
+            adjacency_device = batch["Wind_Graphs"].to(device)
+            future_meteo = batch["Future_Meteo"].to(device)
+            model_kwargs: dict[str, torch.Tensor] = {}
+            if selected_model.mask_offline_sources:
+                model_kwargs["m_hist"] = observed_source_mask(
+                    x_device, 6, True
+                )
+            if selected_model.graph_mode == "static":
+                assert static_adj_tensor is not None
+                model_kwargs["static_adj"] = static_adj_tensor.to(device)
+            if selected_model.residual_head:
+                assert station_train_mean is not None
+                model_kwargs["persistence_anchor"] = persistence_anchor_from_history(
+                    x_device,
+                    batch["Y_target"].shape[1],
+                    station_train_mean,
+                    6,
+                    True,
+                )
             prediction_z = selected_model(
-                batch["X_history"].to(device),
-                batch["Wind_Graphs"].to(device),
-                batch["Future_Meteo"].to(device),
+                x_device,
+                adjacency_device,
+                None if selected_model.use_weather_lstm else future_meteo,
+                **model_kwargs,
             )
             prediction_parts.append(prediction_z.cpu().numpy())
             target_parts.append(batch["Y_target_raw"].numpy())
@@ -792,17 +1156,34 @@ def run_phase3(args: Any) -> None:
                 batch["Last_observed_mask"].numpy() > 0
             )
             timestamp_parts.append(batch["target_timestamps"].numpy())
-    prediction_raw = inverse_transform(
-        np.concatenate(prediction_parts), variant, mean, std
+    prediction_raw = invert_target(
+        np.concatenate(prediction_parts), mean, std, target_transform
     )
     target_raw = np.concatenate(target_parts)
-    valid = np.concatenate(valid_parts) & np.isfinite(target_raw)
+    valid = apply_eval_masks(
+        np.concatenate(valid_parts), eval_node_mask
+    ) & np.isfinite(target_raw)
     yesterday_prediction = np.concatenate(yesterday_parts)
     yesterday_valid = np.concatenate(yesterday_valid_parts) & valid
     last_observed_prediction = np.concatenate(last_observed_parts)
     last_observed_valid = np.concatenate(last_observed_valid_parts) & valid
     timestamps = np.concatenate(timestamp_parts)
     station_ids = _station_ids(Path(data_dir), station_count)
+    _write_validation_predictions(
+        output_dir / "validation_predictions.csv",
+        prediction_raw,
+        target_raw,
+        valid,
+        timestamps,
+        station_ids,
+        yesterday_prediction,
+        yesterday_valid,
+        last_observed_prediction,
+        last_observed_valid,
+        variant,
+        ablation,
+        weather_mode=weather_label,
+    )
     validation_metrics = _metric_report(
         target_raw,
         prediction_raw,
@@ -813,6 +1194,20 @@ def run_phase3(args: Any) -> None:
         yesterday_valid,
         last_observed_prediction,
         last_observed_valid,
+    )
+    metrics_json = masked_validation_metrics(
+        target_raw, prediction_raw, valid, step_hours
+    )
+    if variant in {"D", "F"} and eval_node_mask is None:
+        valid_cells = metrics_json["valid_cells"]
+        if valid_cells != 161835:
+            raise ValueError(
+                f"{variant} valid_cells={valid_cells}; expected 161835 "
+                "when eval_node_mask is not in use"
+            )
+    (output_dir / "metrics.json").write_text(
+        json.dumps(metrics_json, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
     )
     loss_csv_path, loss_png_path, metrics_path = _write_phase3_outputs(
         output_dir,
@@ -829,19 +1224,8 @@ def run_phase3(args: Any) -> None:
         last_observed_valid,
         variant,
         args.seed,
-    )
-    _write_validation_predictions(
-        output_dir / "validation_predictions.csv",
-        prediction_raw,
-        target_raw,
-        valid,
-        timestamps,
-        station_ids,
-        yesterday_prediction,
-        yesterday_valid,
-        last_observed_prediction,
-        last_observed_valid,
-        variant,
+        ablation,
+        weather_mode=weather_label,
     )
     print(
         f"validation: MAE={validation_metrics['mae']:.6f} "
@@ -874,29 +1258,56 @@ def run_phase3(args: Any) -> None:
         json.dumps(config, indent=2, sort_keys=True, allow_nan=False) + "\n",
         encoding="utf-8",
     )
+    log_commit_hash, git_dirty = _git_state()
     run_log = {
-        "start_utc": start_utc,
-        "end_utc": _utc_now(),
-        "git_commit": commit_hash,
-        "dirty_worktree": dirty_worktree,
-        "mode": args.mode,
-        "device": str(device),
+        "timestamp_utc": _utc_now(),
+        "git_commit_hash": log_commit_hash,
+        "git_dirty": git_dirty,
         "seed": args.seed,
-        "variant": variant,
-        "hyperparameters": hyperparameters,
-        "architecture": model_config,
-        "channel_count": channel_count,
-        "station_count": station_count,
-        "window_counts": split_counts,
-        "best_epoch": int(checkpoint["epoch"]),
-        "training_seconds": training_seconds,
-        "validation_metrics": validation_metrics,
-        "graph_equivalence": graph_audit,
+        "split": "val",
+        "valid_cells": metrics_json["valid_cells"],
+        "hyperparameters": vars(args),
+        "validation_metrics": metrics_json,
     }
     (output_dir / "run_log.json").write_text(
-        json.dumps(run_log, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        json.dumps(run_log, indent=2, sort_keys=True, default=str) + "\n",
         encoding="utf-8",
     )
+    figures_dir = output_dir.parent / "figures"
+    plot_validation_station_metrics(
+        target_raw, prediction_raw, valid, station_ids, figures_dir, args.seed
+    )
+    plot_validation_horizon_mae(
+        target_raw, prediction_raw, valid, step_hours, figures_dir, args.seed
+    )
+    plot_validation_time_series(
+        target_raw,
+        prediction_raw,
+        valid,
+        timestamps,
+        station_ids,
+        figures_dir,
+        args.seed,
+    )
+    if all(
+        (output_dir.parent / f"seed_{seed}").is_dir()
+        for seed in (42, 43, 44)
+    ):
+        from scripts.aggregate_phase3 import aggregate_three_seed_metrics
+
+        summary_path = aggregate_three_seed_metrics(output_dir.parent)
+        if summary_path is not None:
+            print(f"seed_summary={summary_path}")
     print(f"loss_curves_csv={loss_csv_path}")
     print(f"loss_curves_png={loss_png_path}")
     print(f"metrics_csv={metrics_path}")
+    print(
+        f"Variant: {variant} | run_tag: {run_tag} | Meteo: {meteo_mode} "
+        f"| Seed: {args.seed} | Masked MAE: {metrics_json['masked_mae']:.6f} "
+        f"| Masked RMSE: {metrics_json['masked_rmse']:.6f} | nMAE: "
+        f"{metrics_json['nmae']:.6f} | Overall R2: "
+        f"{metrics_json['overall_r2']:.6f} | Spatial Median R2: "
+        f"{metrics_json['spatial_median_r2']:.6f} | Temporal Median R2: "
+        f"{metrics_json['temporal_median_r2']:.6f} | Valid Cells: "
+        f"{metrics_json['valid_cells']}"
+    )

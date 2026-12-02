@@ -30,9 +30,12 @@ VARIANT_STATION_COUNTS = {
     "E_sparse": 5,
 }
 DATA_DIR = VARIANT_DATA_DIRS["A"]
+DATA_E_DIR = "data_e"
+DATA_E_BUILT_DIR = "data_e/built"
+RESULTS_DIR_E = "results_data_e"
 ARTIFACT_DIR = PROJECT_ROOT / "artifacts"
 CHECKPOINT_DIR = ARTIFACT_DIR / "checkpoints"
-RESULTS_DIR = PROJECT_ROOT / "results"
+RESULTS_DIR = PROJECT_ROOT / "results_new"
 
 N = 5
 F = 7

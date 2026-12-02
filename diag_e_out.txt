@@ -1,0 +1,282 @@
+﻿===== knowair_cone90
+--- build_report.json
+{
+ "cone_degrees": 90,
+ "expected_val_cells": 4265856,
+ "mean_edge_count_per_time_step": {
+  "test": 2117.572948849983,
+  "train": 2116.0691662386575,
+  "validation": 2114.6240988671475
+ },
+ "no_window_crosses_split_boundary": true,
+ "no_window_touches_none": true,
+ "scaler_cross_check": {
+  "0": {
+   "computed_mean": -0.45194009343530234,
+   "computed_std": 3.069404553896137,
+   "json_mean": -0.45194009331162327,
+   "json_std": 3.0694045537620926,
+   "mean_cross_check": "OK",
+   "mean_difference": -1.2367906698784736e-10,
+   "std_cross_check": "OK",
+   "std_difference": 1.3404433119035275e-10
+  },
+  "1": {
+   "computed_mean": -0.15159782760396975,
+   "computed_std": 3.635411760802655,
+   "json_mean": -0.1515978276838917,
+   "json_std": 3.635411761012538,
+   "mean_cross_check": "OK",
+   "mean_difference": 7.992195794059853e-11,
+   "std_cross_check": "OK",
+   "std_difference": -2.098827778240775e-10
+  },
+  "10": {
+   "computed_mean": 286.32921354641985,
+   "computed_std": 9.866370558051004,
+   "json_mean": 286.3292135439813,
+   "json_std": 9.866370562405217,
+   "mean_cross_check": "OK",
+   "mean_difference": 2.438525825709803e-09,
+   "std_cross_check": "OK",
+   "std_difference": -4.3542129901652515e-09
+  },
+  "11": {
+   "computed_mean": 287.6439836034618,
+   "computed_std": 9.975051553196115,
+   "json_mean": 287.6439835955226,
+   "json_std": 9.975051558806356,
+   "mean_cross_check": "OK",
+   "mean_difference": 7.939149782032473e-09,
+   "std_cross_check": "OK",
+   "std_differen
+--- scaler_stats.json
+{
+ "cross_check": {
+  "0": {
+   "computed_mean": -0.45194009343530234,
+   "computed_std": 3.069404553896137,
+   "json_mean": -0.45194009331162327,
+   "json_std": 3.0694045537620926,
+   "mean_cross_check": "OK",
+   "mean_difference": -1.2367906698784736e-10,
+   "std_cross_check": "OK",
+   "std_difference": 1.3404433119035275e-10
+  },
+  "1": {
+   "computed_mean": -0.15159782760396975,
+   "computed_std": 3.635411760802655,
+   "json_mean": -0.1515978276838917,
+   "json_std": 3.635411761012538,
+   "mean_cross_check": "OK",
+   "mean_difference": 7.992195794059853e-11,
+   "std_cross_check": "OK",
+   "std_difference": -2.098827778240775e-10
+  },
+  "10": {
+   "computed_mean": 286.32921354641985,
+   "computed_std": 9.866370558051004,
+   "json_mean": 286.3292135439813,
+   "json_std": 9.866370562405217,
+   "mean_cross_check": "OK",
+   "mean_difference": 2.438525825709803e-09,
+   "std_cross_check": "OK",
+   "std_difference": -4.3542129901652515e-09
+  },
+  "11": {
+   "computed_mean": 287.6439836034618,
+   "computed_std": 9.975051553196115,
+   "json_mean": 287.6439835955226,
+   "json_std": 9.975051558806356,
+   "mean_cross_check": "OK",
+   "mean_difference": 7.939149782032473e-09,
+   "std_cross_check": "OK",
+   "std_difference": -5.61024116052522e-09
+  },
+  "12": {
+   "computed_mean": 0.00011866641669249138,
+   "computed_std": 0.0005151839434345493,
+   "json_mean": 0.0001186664166903669,
+   "json_std": 0.0005151839435531565,
+   "mean_cross_check": "OK",
+   "mean_difference": 2.1244806044581
+--- metadata.json
+{
+ "N": 184,
+ "T_in": 8,
+ "T_out": 8,
+ "continuous_storage": true,
+ "dataset": "KnowAir",
+ "expected_val_cells": 4265856,
+ "graph_storage": "per_time_step",
+ "in_channels": 18,
+ "mask_channel_index": null,
+ "meteo_dim": 17,
+ "missing_fraction": 0.0,
+ "none_steps_excluded": true,
+ "pm25_channel_index": 0,
+ "split_sizes": {
+  "test": 2913,
+  "train": 5841,
+  "validation": 2913
+ },
+ "step_hours": 3,
+ "target_transform": "zscore",
+ "variant": "knowair_cone90",
+ "window_counts": {
+  "test": 2898,
+  "train": 5826,
+  "validation": 2898
+ },
+ "window_storage": "none",
+ "window_stride": 1
+}
+train: X(5841, 184, 18) windows=5826 graphs(5841, 184, 184) uint8 edges/step=2118
+train per-channel mean: [ 0.  0. -0.  0.  0.  0.  0.  0. -0. -0.  0.  0.  0. -0. -0. -0. -0.  0.]
+train per-channel std : [1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1.]
+PER-CHANNEL OK
+val: X(2913, 184, 18) windows=2898 graphs(2913, 184, 184) uint8 edges/step=2133
+max sample start: 2897 (must keep window inside the split)
+test: X(2913, 184, 18) windows=2898 graphs(2913, 184, 184) uint8 edges/step=2125
+max sample start: 2897 (must keep window inside the split)
+===== knowair_cone45
+--- build_report.json
+{
+ "cone_degrees": 45,
+ "expected_val_cells": 4265856,
+ "mean_edge_count_per_time_step": {
+  "test": 1158.4215585307243,
+  "train": 1157.7425098442047,
+  "validation": 1157.5633367662203
+ },
+ "no_window_crosses_split_boundary": true,
+ "no_window_touches_none": true,
+ "scaler_cross_check": {
+  "0": {
+   "computed_mean": -0.45194009343530234,
+   "computed_std": 3.069404553896137,
+   "json_mean": -0.45194009331162327,
+   "json_std": 3.0694045537620926,
+   "mean_cross_check": "OK",
+   "mean_difference": -1.2367906698784736e-10,
+   "std_cross_check": "OK",
+   "std_difference": 1.3404433119035275e-10
+  },
+  "1": {
+   "computed_mean": -0.15159782760396975,
+   "computed_std": 3.635411760802655,
+   "json_mean": -0.1515978276838917,
+   "json_std": 3.635411761012538,
+   "mean_cross_check": "OK",
+   "mean_difference": 7.992195794059853e-11,
+   "std_cross_check": "OK",
+   "std_difference": -2.098827778240775e-10
+  },
+  "10": {
+   "computed_mean": 286.32921354641985,
+   "computed_std": 9.866370558051004,
+   "json_mean": 286.3292135439813,
+   "json_std": 9.866370562405217,
+   "mean_cross_check": "OK",
+   "mean_difference": 2.438525825709803e-09,
+   "std_cross_check": "OK",
+   "std_difference": -4.3542129901652515e-09
+  },
+  "11": {
+   "computed_mean": 287.6439836034618,
+   "computed_std": 9.975051553196115,
+   "json_mean": 287.6439835955226,
+   "json_std": 9.975051558806356,
+   "mean_cross_check": "OK",
+   "mean_difference": 7.939149782032473e-09,
+   "std_cross_check": "OK",
+   "std_differe
+--- scaler_stats.json
+{
+ "cross_check": {
+  "0": {
+   "computed_mean": -0.45194009343530234,
+   "computed_std": 3.069404553896137,
+   "json_mean": -0.45194009331162327,
+   "json_std": 3.0694045537620926,
+   "mean_cross_check": "OK",
+   "mean_difference": -1.2367906698784736e-10,
+   "std_cross_check": "OK",
+   "std_difference": 1.3404433119035275e-10
+  },
+  "1": {
+   "computed_mean": -0.15159782760396975,
+   "computed_std": 3.635411760802655,
+   "json_mean": -0.1515978276838917,
+   "json_std": 3.635411761012538,
+   "mean_cross_check": "OK",
+   "mean_difference": 7.992195794059853e-11,
+   "std_cross_check": "OK",
+   "std_difference": -2.098827778240775e-10
+  },
+  "10": {
+   "computed_mean": 286.32921354641985,
+   "computed_std": 9.866370558051004,
+   "json_mean": 286.3292135439813,
+   "json_std": 9.866370562405217,
+   "mean_cross_check": "OK",
+   "mean_difference": 2.438525825709803e-09,
+   "std_cross_check": "OK",
+   "std_difference": -4.3542129901652515e-09
+  },
+  "11": {
+   "computed_mean": 287.6439836034618,
+   "computed_std": 9.975051553196115,
+   "json_mean": 287.6439835955226,
+   "json_std": 9.975051558806356,
+   "mean_cross_check": "OK",
+   "mean_difference": 7.939149782032473e-09,
+   "std_cross_check": "OK",
+   "std_difference": -5.61024116052522e-09
+  },
+  "12": {
+   "computed_mean": 0.00011866641669249138,
+   "computed_std": 0.0005151839434345493,
+   "json_mean": 0.0001186664166903669,
+   "json_std": 0.0005151839435531565,
+   "mean_cross_check": "OK",
+   "mean_difference": 2.1244806044581
+--- metadata.json
+{
+ "N": 184,
+ "T_in": 8,
+ "T_out": 8,
+ "continuous_storage": true,
+ "dataset": "KnowAir",
+ "expected_val_cells": 4265856,
+ "graph_storage": "per_time_step",
+ "in_channels": 18,
+ "mask_channel_index": null,
+ "meteo_dim": 17,
+ "missing_fraction": 0.0,
+ "none_steps_excluded": true,
+ "pm25_channel_index": 0,
+ "split_sizes": {
+  "test": 2913,
+  "train": 5841,
+  "validation": 2913
+ },
+ "step_hours": 3,
+ "target_transform": "zscore",
+ "variant": "knowair_cone45",
+ "window_counts": {
+  "test": 2898,
+  "train": 5826,
+  "validation": 2898
+ },
+ "window_storage": "none",
+ "window_stride": 1
+}
+train: X(5841, 184, 18) windows=5826 graphs(5841, 184, 184) uint8 edges/step=1148
+train per-channel mean: [ 0.  0. -0.  0.  0.  0.  0.  0. -0. -0.  0.  0.  0. -0. -0. -0. -0.  0.]
+train per-channel std : [1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1. 1.]
+PER-CHANNEL OK
+val: X(2913, 184, 18) windows=2898 graphs(2913, 184, 184) uint8 edges/step=1189
+max sample start: 2897 (must keep window inside the split)
+test: X(2913, 184, 18) windows=2898 graphs(2913, 184, 184) uint8 edges/step=1181
+max sample start: 2897 (must keep window inside the split)
